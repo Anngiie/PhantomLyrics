@@ -10,8 +10,11 @@ and other components read from the Config dataclass at init time.
 
 import json
 import logging
+import os
+import sys
 from dataclasses import dataclass, asdict, fields
 from pathlib import Path
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +53,11 @@ class Config:
     ws_host: str = "localhost"
     ws_port: int = 8765
 
+    # ── Spotify (client_id comes from .env / env var, see load_config) ──
+    spotify_client_id: str = ""
+    spotify_redirect_port: int = 8888
+    spotify_poll_interval_s: float = 1.0
+
     def save(self) -> None:
         """Write the current config to disk."""
         try:
@@ -57,6 +65,52 @@ class Config:
             CONFIG_FILE.write_text(json.dumps(asdict(self), indent=2))
         except Exception:
             logger.debug("Could not save config to disk.", exc_info=True)
+
+
+def _find_env_file() -> Optional[Path]:
+    """
+    Locate a .env file holding the optional Spotify Client ID override.
+
+    Checks next to a PyInstaller executable first (so a packaged build reads
+    the .env sitting beside the .exe, not one buried in the unpacked bundle),
+    then the source directory, then the current working directory.
+    """
+    candidates = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / ".env")
+    candidates.append(Path(__file__).resolve().parent / ".env")
+    candidates.append(Path.cwd() / ".env")
+    for path in candidates:
+        if path.exists():
+            return path
+    return None
+
+
+def _load_spotify_client_id() -> str:
+    """
+    Read a Spotify Client ID *override* from the environment or a .env file.
+
+    Returns "" when neither is set, in which case the value stored in
+    config.json (entered via the Settings dialog) is used instead. The Client
+    ID is not a secret — PKCE embeds it in the client — so env/.env is just a
+    dev-friendly override, not secret storage.
+    """
+    from_env = os.environ.get("SPOTIFY_CLIENT_ID", "").strip()
+    if from_env:
+        return from_env
+    try:
+        env_file = _find_env_file()
+        if env_file:
+            for line in env_file.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                if key.strip().lower() == "spotify_client_id":
+                    return value.strip().strip('"').strip("'")
+    except Exception:
+        logger.debug("Could not read Spotify Client ID from .env.", exc_info=True)
+    return ""
 
 
 def load_config() -> Config:
@@ -75,4 +129,9 @@ def load_config() -> Config:
             logger.info(f"Loaded config from {CONFIG_FILE}")
     except Exception:
         logger.debug("Could not load config from disk.", exc_info=True)
+
+    # An env var / .env Client ID overrides whatever config.json holds.
+    override = _load_spotify_client_id()
+    if override:
+        config.spotify_client_id = override
     return config
