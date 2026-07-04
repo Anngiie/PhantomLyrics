@@ -220,21 +220,19 @@ class PhantomLyricsApp:
             if action in ("claim", "hold"):
                 self._last_player_id = client_id
 
-        # Always push the playback state so the transport button icon
-        # toggles between play ▸ and pause ▍▍ immediately — even when
-        # the lock releases (pause) or a tab is ignored.
-        self._overlay.set_playback_state(is_playing)
-
         if action == "claim":
             logger.info("Locked onto tab %d", client_id)
+            self._overlay.set_playback_state(is_playing)
         elif action == "hold":
             # Same active tab, still playing — keep driving lyrics.
-            pass
+            self._overlay.set_playback_state(is_playing)
         elif action == "release":
             # Active tab paused — release lock but keep lyrics visible.
+            self._overlay.set_playback_state(is_playing)
             return
         elif action == "ignore":
             # Another tab holds the lock, or nothing is playing yet.
+            # Don't touch the button — that source doesn't own the lock.
             return
 
         # Active, playing tab: detect the song and push the timestamp.
