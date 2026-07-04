@@ -50,7 +50,7 @@ _SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 _SPOTIFY_API_URL = "https://api.spotify.com/v1/me/player/currently-playing"
 
 # OAuth redirect URI (must match what's registered in the Spotify dashboard)
-_REDIRECT_URI = "http://localhost:8766/callback"
+_REDIRECT_URI = "http://127.0.0.1:8766/callback"
 _REDIRECT_PORT = 8766
 
 # Spotify scopes needed (only what we actually use)

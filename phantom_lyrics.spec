@@ -23,7 +23,7 @@ from PyInstaller.utils.hooks import collect_submodules
 hiddenimports = ["websockets"]
 hiddenimports += collect_submodules("pynput")
 
-datas = [("notes.ico", ".")]   # Bundle the tray icon with the exe
+datas = [("notes.ico", "."), ("firefox_extension", "firefox_extension"), ("chrome_extension", "chrome_extension")]
 binaries = []
 
 a = Analysis(

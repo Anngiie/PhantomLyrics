@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QDoubleSpinBox,
     QComboBox,
+    QLineEdit,
     QDialogButtonBox,
     QLabel,
 )
@@ -90,6 +91,12 @@ class SettingsDialog(QDialog):
         self._inactive_alpha.setValue(config.inactive_line_alpha)
         form.addRow("Inactive line opacity:", self._inactive_alpha)
 
+        # ── Spotify ──
+        self._spotify_client_id = QLineEdit()
+        self._spotify_client_id.setText(config.spotify_client_id)
+        self._spotify_client_id.setPlaceholderText("Paste your Spotify Client ID")
+        form.addRow("Spotify Client ID:", self._spotify_client_id)
+
         # ── Auto-hide ──
         self._auto_hide = QDoubleSpinBox()
         self._auto_hide.setRange(0, 120)
@@ -118,6 +125,7 @@ class SettingsDialog(QDialog):
         c.outline_width_px = self._outline_width.value()
         c.active_line_alpha = self._active_alpha.value()
         c.inactive_line_alpha = self._inactive_alpha.value()
+        c.spotify_client_id = self._spotify_client_id.text().strip()
         c.auto_hide_timeout_s = self._auto_hide.value()
         c.save()
         self._result_config = c
