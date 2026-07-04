@@ -11,9 +11,24 @@ Or without pytest:
     python test_phantom_lyrics.py
 """
 
+import base64
+import hashlib
+import os
+
 from title_utils import clean_youtube_title, split_artist_title, resolve_song, clean_artist
 from lyrics_fetcher import parse_lrc, _title_similarity
 from phantom_lyrics import decide_lock
+from spotify_client import (
+    make_pkce_pair,
+    parse_playback,
+    interpolate_position,
+    is_premium_required,
+    is_missing_permissions,
+    has_required_scopes,
+    SCOPES,
+    SpotifyClient,
+)
+from config import _load_spotify_client_id
 
 
 # ─── clean_youtube_title ──────────────────────────────────────
@@ -153,6 +168,154 @@ def test_lock_ignores_other_tab():
     assert decide_lock(1, 2, True) == ("ignore", 1)
 
 
+# ─── Spotify: make_pkce_pair ──────────────────────────────────
+
+def test_pkce_verifier_length_in_range():
+    verifier, _ = make_pkce_pair()
+    assert 43 <= len(verifier) <= 128
+
+def test_pkce_challenge_is_s256_of_verifier():
+    verifier, challenge = make_pkce_pair()
+    expected = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode("ascii")).digest()
+    ).rstrip(b"=").decode("ascii")
+    assert challenge == expected
+
+def test_pkce_challenge_is_url_safe_no_padding():
+    _, challenge = make_pkce_pair()
+    assert "=" not in challenge and "+" not in challenge and "/" not in challenge
+
+def test_pkce_pairs_are_unique():
+    assert make_pkce_pair()[0] != make_pkce_pair()[0]
+
+
+# ─── Spotify: parse_playback ──────────────────────────────────
+
+def _playback_json(**overrides):
+    data = {
+        "is_playing": True,
+        "progress_ms": 42000,
+        "item": {
+            "name": "Blinding Lights",
+            "artists": [{"name": "The Weeknd"}],
+            "album": {"name": "After Hours"},
+            "duration_ms": 200000,
+            "id": "abc123",
+        },
+    }
+    data.update(overrides)
+    return data
+
+def test_parse_playback_basic():
+    state = parse_playback(_playback_json())
+    assert state["artist"] == "The Weeknd"
+    assert state["title"] == "Blinding Lights"
+    assert state["album"] == "After Hours"
+    assert state["progress_ms"] == 42000
+    assert state["duration_ms"] == 200000
+    assert state["is_playing"] is True
+
+def test_parse_playback_uses_primary_artist():
+    data = _playback_json()
+    data["item"]["artists"] = [{"name": "Metro Boomin"}, {"name": "The Weeknd"}]
+    assert parse_playback(data)["artist"] == "Metro Boomin"
+
+def test_parse_playback_none_when_no_item():
+    assert parse_playback({"is_playing": False, "item": None}) is None
+
+def test_parse_playback_handles_missing_progress():
+    data = _playback_json(progress_ms=None)
+    assert parse_playback(data)["progress_ms"] == 0
+
+
+# ─── Spotify: interpolate_position ────────────────────────────
+
+def test_interpolate_advances_while_playing():
+    assert interpolate_position(10.0, 2.0, True, 200.0) == 12.0
+
+def test_interpolate_frozen_while_paused():
+    assert interpolate_position(10.0, 2.0, False, 200.0) == 10.0
+
+def test_interpolate_clamps_to_duration():
+    assert interpolate_position(199.0, 5.0, True, 200.0) == 200.0
+
+def test_interpolate_ignores_negative_elapsed():
+    assert interpolate_position(10.0, -3.0, True, 200.0) == 10.0
+
+
+# ─── Spotify: is_premium_required ─────────────────────────────
+
+def test_premium_required_true_from_reason():
+    body = {"error": {"status": 403, "message": "Player command failed: Premium required",
+                      "reason": "PREMIUM_REQUIRED"}}
+    assert is_premium_required(body) is True
+
+def test_premium_required_true_from_message_without_reason():
+    body = {"error": {"status": 403, "message": "Player command failed: Premium required"}}
+    assert is_premium_required(body) is True
+
+def test_premium_required_false_for_restriction_violated():
+    body = {"error": {"status": 403, "message": "Player command failed: Restriction violated",
+                      "reason": "UNKNOWN"}}
+    assert is_premium_required(body) is False
+
+def test_premium_required_false_for_empty_body():
+    assert is_premium_required({}) is False
+
+
+# ─── Spotify: scope handling ──────────────────────────────────
+
+def test_has_required_scopes_true_for_full_grant():
+    assert has_required_scopes(SCOPES) is True
+
+def test_has_required_scopes_true_when_reordered_with_extras():
+    granted = "user-read-currently-playing extra user-modify-playback-state user-read-playback-state"
+    assert has_required_scopes(granted) is True
+
+def test_has_required_scopes_false_when_control_scope_missing():
+    # The exact real-world failure: read scope present, modify scope absent.
+    granted = "user-read-playback-state user-read-currently-playing"
+    assert has_required_scopes(granted) is False
+
+def test_has_required_scopes_false_for_empty():
+    assert has_required_scopes("") is False
+
+def test_missing_permissions_true_for_scope_error():
+    body = {"error": {"status": 401, "message": "Permissions missing"}}
+    assert is_missing_permissions(body) is True
+
+def test_missing_permissions_false_for_expired_token():
+    body = {"error": {"status": 401, "message": "The access token expired"}}
+    assert is_missing_permissions(body) is False
+
+
+# ─── Spotify: control gating ──────────────────────────────────
+
+def test_control_short_circuits_when_disabled():
+    # can_control off → control calls return False without touching the network.
+    client = SpotifyClient("fake_client_id")
+    client.can_control = False
+    assert client.play() is False
+    assert client.pause() is False
+    assert client.next() is False
+    assert client.previous() is False
+    assert client.seek(1000) is False
+
+
+# ─── Spotify: Client ID override ──────────────────────────────
+
+def test_client_id_env_var_takes_precedence():
+    saved = os.environ.get("SPOTIFY_CLIENT_ID")
+    os.environ["SPOTIFY_CLIENT_ID"] = "env_override_id"
+    try:
+        assert _load_spotify_client_id() == "env_override_id"
+    finally:
+        if saved is None:
+            del os.environ["SPOTIFY_CLIENT_ID"]
+        else:
+            os.environ["SPOTIFY_CLIENT_ID"] = saved
+
+
 # ─── Run without pytest ───────────────────────────────────────
 
 if __name__ == "__main__":
@@ -174,6 +337,24 @@ if __name__ == "__main__":
         test_lock_claim_when_idle_and_playing, test_lock_ignore_when_idle_and_paused,
         test_lock_hold_while_active_plays, test_lock_release_when_active_pauses,
         test_lock_ignores_other_tab,
+        test_pkce_verifier_length_in_range, test_pkce_challenge_is_s256_of_verifier,
+        test_pkce_challenge_is_url_safe_no_padding, test_pkce_pairs_are_unique,
+        test_parse_playback_basic, test_parse_playback_uses_primary_artist,
+        test_parse_playback_none_when_no_item, test_parse_playback_handles_missing_progress,
+        test_interpolate_advances_while_playing, test_interpolate_frozen_while_paused,
+        test_interpolate_clamps_to_duration, test_interpolate_ignores_negative_elapsed,
+        test_premium_required_true_from_reason,
+        test_premium_required_true_from_message_without_reason,
+        test_premium_required_false_for_restriction_violated,
+        test_premium_required_false_for_empty_body,
+        test_has_required_scopes_true_for_full_grant,
+        test_has_required_scopes_true_when_reordered_with_extras,
+        test_has_required_scopes_false_when_control_scope_missing,
+        test_has_required_scopes_false_for_empty,
+        test_missing_permissions_true_for_scope_error,
+        test_missing_permissions_false_for_expired_token,
+        test_control_short_circuits_when_disabled,
+        test_client_id_env_var_takes_precedence,
     ]
     passed = 0
     failed = 0

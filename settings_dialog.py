@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
     QLabel,
+    QLineEdit,
 )
 
 from config import Config
@@ -98,6 +99,22 @@ class SettingsDialog(QDialog):
         self._auto_hide.setValue(config.auto_hide_timeout_s)
         form.addRow("Auto-hide timeout:", self._auto_hide)
 
+        # ── Spotify (optional) ──
+        self._spotify_client_id = QLineEdit()
+        self._spotify_client_id.setText(config.spotify_client_id)
+        self._spotify_client_id.setPlaceholderText("Paste your Spotify Client ID")
+        form.addRow("Spotify Client ID:", self._spotify_client_id)
+
+        spotify_hint = QLabel(
+            "Optional — enables Spotify sync. Create a free app at "
+            "developer.spotify.com, add redirect URI "
+            "http://127.0.0.1:8888/callback, then paste the Client ID here and "
+            "restart. Leave blank for YouTube only."
+        )
+        spotify_hint.setWordWrap(True)
+        spotify_hint.setStyleSheet("color: gray; font-size: 11px;")
+        form.addRow("", spotify_hint)
+
         layout.addLayout(form)
 
         # ── Buttons ──
@@ -119,6 +136,7 @@ class SettingsDialog(QDialog):
         c.active_line_alpha = self._active_alpha.value()
         c.inactive_line_alpha = self._inactive_alpha.value()
         c.auto_hide_timeout_s = self._auto_hide.value()
+        c.spotify_client_id = self._spotify_client_id.text().strip()
         c.save()
         self._result_config = c
         self.accept()

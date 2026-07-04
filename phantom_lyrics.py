@@ -24,6 +24,12 @@ from title_utils import resolve_song
 from lyrics_fetcher import search_lyrics, init_cache, save_sync_offset
 from tray import TrayController
 from config import load_config, Config
+from spotify_client import SpotifyClient, SpotifyPoller
+
+# Sentinel client_id for the Spotify source, so it competes for the single
+# active-player lock alongside browser tabs (whose ids are id(ws), always
+# large positives — no collision with this constant).
+SPOTIFY_PLAYER_ID = -1
 
 # ─── Logging ────────────────────────────────────────────────────
 
@@ -94,6 +100,8 @@ class PhantomLyricsApp:
         self._overlay.transport_requested.connect(self._on_transport)
         self._overlay.seek_requested.connect(self._on_seek)
         self._ws_server: Optional[LyricsWebSocketServer] = None
+        self._spotify: Optional[SpotifyClient] = None
+        self._spotify_poller: Optional[SpotifyPoller] = None
         self._tray: Optional[TrayController] = None
         self._fetch_lock = threading.Lock()
         self._current_artist: str = ""
@@ -131,8 +139,15 @@ class PhantomLyricsApp:
         )
         self._ws_server.start()
 
+        # 2b. Spotify source (optional) — polls the Web API and drives lyrics
+        #     alongside the browser extension. Only starts if a Client ID is
+        #     configured via .env / the SPOTIFY_CLIENT_ID env var.
+        self._start_spotify()
+
         # 3. System tray icon (visibility toggle, reset position, settings, quit)
-        self._tray = TrayController(self._overlay, self._config, on_quit=self._qt_app.quit)
+        self._tray = TrayController(
+            self._overlay, self._config, on_quit=self._qt_app.quit, spotify=self._spotify
+        )
         self._tray.setup()
 
         # 4. Handle Ctrl+C gracefully
@@ -149,9 +164,26 @@ class PhantomLyricsApp:
         self._shutdown()
         return exit_code
 
+    def _start_spotify(self) -> None:
+        """Start the Spotify poller if a Client ID is configured."""
+        client_id = self._config.spotify_client_id
+        if not client_id:
+            logger.info("Spotify disabled (no Client ID in .env / SPOTIFY_CLIENT_ID).")
+            return
+        self._spotify = SpotifyClient(client_id, self._config.spotify_redirect_port)
+        self._spotify_poller = SpotifyPoller(
+            self._spotify,
+            on_update=lambda payload: self._on_timestamp(payload, SPOTIFY_PLAYER_ID),
+            on_idle=self._on_spotify_idle,
+            poll_interval_s=self._config.spotify_poll_interval_s,
+        )
+        self._spotify_poller.start()
+
     def _shutdown(self) -> None:
         """Gracefully stop all background services."""
         logger.info("Shutting down...")
+        if self._spotify_poller:
+            self._spotify_poller.stop()
         if self._ws_server:
             self._ws_server.stop()
         logger.info("Phantom Lyrics exited cleanly.")
@@ -188,21 +220,19 @@ class PhantomLyricsApp:
             if action in ("claim", "hold"):
                 self._last_player_id = client_id
 
-        # Always push the playback state so the transport button icon
-        # toggles between play ▸ and pause ▍▍ immediately — even when
-        # the lock releases (pause) or a tab is ignored.
-        self._overlay.set_playback_state(is_playing)
-
         if action == "claim":
             logger.info("Locked onto tab %d", client_id)
+            self._overlay.set_playback_state(is_playing)
         elif action == "hold":
             # Same active tab, still playing — keep driving lyrics.
-            pass
+            self._overlay.set_playback_state(is_playing)
         elif action == "release":
             # Active tab paused — release lock but keep lyrics visible.
+            self._overlay.set_playback_state(is_playing)
             return
         elif action == "ignore":
             # Another tab holds the lock, or nothing is playing yet.
+            # Don't touch the button — that source doesn't own the lock.
             return
 
         # Active, playing tab: detect the song and push the timestamp.
@@ -228,9 +258,12 @@ class PhantomLyricsApp:
                 self._overlay.show_loading()
 
     def _on_transport(self, command: str) -> None:
-        """Forward a transport button press to the active tab's browser."""
+        """Forward a transport button press to whichever source holds the lock."""
         with self._player_lock:
             target = self._active_player_id or self._last_player_id
+        if target == SPOTIFY_PLAYER_ID:
+            self._spotify_transport(command)
+            return
         if target is None or not self._ws_server:
             logger.debug("Transport '%s' ignored (no active tab)", command)
             return
@@ -238,14 +271,47 @@ class PhantomLyricsApp:
         self._ws_server.send_command(target, {"command": command})
 
     def _on_seek(self, timestamp: float) -> None:
-        """Seek the active tab's video to the given timestamp (seconds)."""
+        """Seek the active source to the given timestamp (seconds)."""
         with self._player_lock:
             target = self._active_player_id or self._last_player_id
+        if target == SPOTIFY_PLAYER_ID:
+            if self._spotify:
+                self._run_async(self._spotify.seek, int(timestamp * 1000))
+            return
         if target is None or not self._ws_server:
             logger.debug("Seek %.1fs ignored (no active tab)", timestamp)
             return
         logger.info("Seek: %.1fs -> tab %d", timestamp, target)
         self._ws_server.send_command(target, {"command": "seek", "time": timestamp})
+
+    def _spotify_transport(self, command: str) -> None:
+        """Map an overlay transport command to a Spotify Web API call."""
+        if not self._spotify:
+            return
+        action = {
+            "playpause": self._spotify.play_pause,
+            "next": self._spotify.next,
+            "prev": self._spotify.previous,
+        }.get(command)
+        if action:
+            logger.info("Transport: %s -> Spotify", command)
+            self._run_async(action)
+
+    def _on_spotify_idle(self) -> None:
+        """
+        Spotify stopped reporting a track (paused-to-idle or no active device).
+        Release the lock if Spotify held it so a browser tab can take over; the
+        overlay then auto-hides on its own after the idle timeout.
+        """
+        with self._player_lock:
+            if self._active_player_id == SPOTIFY_PLAYER_ID:
+                logger.info("Spotify idle, releasing lock")
+                self._active_player_id = None
+
+    @staticmethod
+    def _run_async(fn, *args) -> None:
+        """Run a blocking Spotify Web API call off the Qt thread."""
+        threading.Thread(target=fn, args=args, daemon=True).start()
 
     def _on_song_change(self, artist: str, title: str) -> None:
         """

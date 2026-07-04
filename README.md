@@ -1,6 +1,6 @@
 # Phantom Lyrics 🎵
 
-A "ghost-like" desktop overlay that displays synchronized song lyrics anywhere on your screen while you play games or code. Works with YouTube Music in Firefox, Chrome, Brave, Edge, and Opera.
+A "ghost-like" desktop overlay that displays synchronized song lyrics anywhere on your screen while you play games or code. Works with YouTube Music in Firefox, Chrome, Brave, Edge, and Opera — and with **Spotify** via the Web API (no extension needed).
 
 ![Phantom Lyrics Demo](assets/app-demo.gif)
 
@@ -119,6 +119,36 @@ python test_phantom_lyrics.py
 
 Tests cover the pure functions: title cleaning, artist/title splitting, LRC parsing, and title similarity scoring.
 
+## Spotify (Optional)
+
+Phantom Lyrics can pull the current track and position straight from **Spotify** via the Spotify Web API — no browser extension needed. It runs as an *additional* source alongside YouTube: whichever one is actively playing drives the lyrics. Because the Web API is a remote control over Spotify Connect, it syncs to whatever device is active — the **desktop app**, phone, or web player.
+
+Playback controls (play/pause, next/previous, click-to-seek) require a **Premium** account; on a Free account lyrics still display and sync, and the controls simply disable themselves.
+
+> **Heads-up on Spotify's rules.** Since February 2026, a personal Spotify app runs in **Development Mode**: the app owner needs **Premium**, and only **up to 5 Spotify accounts** — which you add by email in the dashboard — can use it. Lifting that cap ("Extended Quota") is [restricted to organizations with 250k+ monthly active users](https://developer.spotify.com/documentation/web-api/concepts/quota-modes), so it's out of reach for hobby apps. **This is Spotify's policy, not a limit of Phantom Lyrics** — which is why each person supplies their own Client ID rather than sharing one.
+
+### 1. Create a Spotify app (one-time, free)
+
+1. Go to the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) → log in → **Create app**.
+2. Name and description: anything (e.g. "Phantom Lyrics").
+3. **Redirect URI**: add exactly `http://127.0.0.1:8888/callback` (Spotify requires the `127.0.0.1` literal — `localhost` is rejected).
+4. Under **APIs used**, check **Web API**. Save.
+5. Open the app → **Settings** and copy the **Client ID**. (No client secret needed — auth uses the OAuth **Authorization Code with PKCE** flow.)
+6. In **User Management**, add the Spotify account emails that will use the app (up to 5).
+
+### 2. Enter the Client ID
+
+Pick whichever fits you — **no rebuild is ever required**:
+
+- **Easiest (GUI):** run the app, then tray icon → **Settings…** → paste the Client ID into **Spotify Client ID** → Save → restart. Stored in `~/.phantom_lyrics/config.json`.
+- **Alternative (.env):** put `SPOTIFY_CLIENT_ID=your_client_id_here` in a `.env` file next to `phantom_lyrics.py` (or beside the `.exe` in a packaged build). A `.env` or `SPOTIFY_CLIENT_ID` environment variable overrides the Settings value. See [`.env.example`](.env.example).
+
+### 3. Authorize
+
+The first time Spotify is enabled, your browser opens a Spotify consent page — approve it, and the tab confirms you can close it. The token is saved to `~/.phantom_lyrics/spotify_token.json` and refreshed automatically, so you only authorize once. Re-authorize any time via the tray icon → **Connect Spotify**.
+
+Play a song in Spotify and the overlay syncs to it, just like YouTube.
+
 ## System Tray
 
 When the app is running, a tray icon appears in your system tray:
@@ -127,6 +157,7 @@ When the app is running, a tray icon appears in your system tray:
 - **Right-click → Lock Overlay** — toggle click-through lock (mouse clicks pass through to the game).
 - **Right-click → Reset position** — move the overlay back to the bottom-left corner.
 - **Right-click → Settings...** — open the settings dialog (font, opacity, layout, auto-hide).
+- **Right-click → Connect Spotify** — (re)authorize Spotify; only shown when a Client ID is configured.
 - **Right-click → Quit** — exit the app.
 
 ## Settings
@@ -155,16 +186,18 @@ Hover over the overlay to reveal a single row of controls below the lyrics:
 | Button | Action |
 |--------|--------|
 | `[−]` | Nudge lyrics 0.5s earlier (if they're lagging behind the audio) |
-| `[⏮]` | Previous track on YouTube |
+| `[⏮]` | Previous track (YouTube tab or Spotify) |
 | `[▶/⏸]` | Play / Pause — icon toggles between play ▸ and pause ▍▍ |
-| `[⏭]` | Next track on YouTube |
+| `[⏭]` | Next track (YouTube tab or Spotify) |
 | `[+]` | Nudge lyrics 0.5s later (if they're ahead of the audio) |
+
+Transport buttons route to whichever source currently holds the lock — the YouTube tab or Spotify. On Spotify, playback control requires a Premium account (see the [Spotify section](#spotify-optional)).
 
 A `Sync: +1.0s` toast appears briefly after each nudge. The sync offset is **saved per-song** in the lyrics cache and restored automatically.
 
 ## Click-to-Seek
 
-Click any visible lyric line to jump the YouTube video to that exact timestamp — skip forward or backward through the song instantly.
+Click any visible lyric line to jump to that exact timestamp — skip forward or backward through the song instantly. Works for both sources: it seeks the active YouTube tab via the extension, or the active Spotify device via the Web API.
 
 The overlay only appears while a song is playing, and hides itself when playback stops.
 
@@ -176,11 +209,13 @@ While a video is simply **paused** the overlay stays put — pausing doesn't hid
 
 ## Multi-Tab Support
 
-If you have multiple YouTube tabs open, only one drives the lyrics at a time:
+If you have multiple sources active, only one drives the lyrics at a time:
 
-- The first tab that reports it is playing claims the lock.
-- Other tabs are ignored, so the lyrics don't flicker between songs.
-- The lock releases when the active tab pauses, navigates to a new video, or closes, letting another playing tab take over.
+- The first source that reports it is playing claims the lock.
+- Other sources are ignored, so the lyrics don't flicker between songs.
+- The lock releases when the active source pauses, navigates to a new video, or disconnects, letting another playing source take over.
+
+This applies to both YouTube tabs and Spotify — whichever is actively playing owns the lyrics, and transport buttons always target the lock holder (so the play/pause icon never flickers between competing sources).
 
 ## Lyrics Sources
 
@@ -255,10 +290,7 @@ The overlay is **free-draggable** — no lock, no hotkey, no toggle.
 - **requests** — LRCLib + NetEase API client
 - **pynput** — Global hotkey for Lock Overlay toggle
 - **Firefox + Chromium WebExtension** — YouTube timestamp extraction (supports all major browsers)
-
-## Upcoming Features
-
-- **Spotify Premium support** — native Spotify integration via the Spotify Web API, providing the same automatic, synced lyrics experience for Spotify Premium subscribers. No browser extension needed.
+- **Spotify Web API** — track + playback position over Spotify Connect (OAuth PKCE, no extension)
 
 ## Credits
 

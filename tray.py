@@ -14,6 +14,7 @@ there is no .ico file dependency — works in dev and in a PyInstaller build.
 import logging
 import os
 import sys
+import threading
 
 from PySide6.QtCore import QObject, QSize
 from PySide6.QtGui import QAction, QIcon, QPainter, QPixmap, QColor, QPainterPath
@@ -94,11 +95,12 @@ class TrayController(QObject):
         on_quit: Callback invoked when the user selects "Quit".
     """
 
-    def __init__(self, overlay: LyricsOverlay, config: Config, on_quit) -> None:
+    def __init__(self, overlay: LyricsOverlay, config: Config, on_quit, spotify=None) -> None:
         super().__init__()
         self._overlay = overlay
         self._config = config
         self._on_quit = on_quit
+        self._spotify = spotify
         self._tray: QSystemTrayIcon | None = None
 
     def setup(self) -> bool:
@@ -134,6 +136,11 @@ class TrayController(QObject):
         settings_action.triggered.connect(self._open_settings)
         menu.addAction(settings_action)
 
+        if self._spotify is not None:
+            connect_action = QAction("Connect Spotify", menu)
+            connect_action.triggered.connect(self._connect_spotify)
+            menu.addAction(connect_action)
+
         menu.addSeparator()
 
         quit_action = QAction("Quit", menu)
@@ -165,6 +172,14 @@ class TrayController(QObject):
         """Toggle click-through gaming mode from the tray menu."""
         self._overlay.toggle_gaming_mode()
         self._gaming_action.setChecked(self._overlay.gaming_mode)
+
+    def _connect_spotify(self) -> None:
+        """(Re)run the Spotify auth flow in the background (opens a browser)."""
+        threading.Thread(
+            target=self._spotify.ensure_authorized,
+            kwargs={"interactive": True},
+            daemon=True,
+        ).start()
 
     def _open_settings(self) -> None:
         """Open the settings dialog and apply changes to the overlay."""
