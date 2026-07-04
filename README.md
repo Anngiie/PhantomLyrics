@@ -186,16 +186,18 @@ Hover over the overlay to reveal a single row of controls below the lyrics:
 | Button | Action |
 |--------|--------|
 | `[−]` | Nudge lyrics 0.5s earlier (if they're lagging behind the audio) |
-| `[⏮]` | Previous track on YouTube |
+| `[⏮]` | Previous track (YouTube tab or Spotify) |
 | `[▶/⏸]` | Play / Pause — icon toggles between play ▸ and pause ▍▍ |
-| `[⏭]` | Next track on YouTube |
+| `[⏭]` | Next track (YouTube tab or Spotify) |
 | `[+]` | Nudge lyrics 0.5s later (if they're ahead of the audio) |
+
+Transport buttons route to whichever source currently holds the lock — the YouTube tab or Spotify. On Spotify, playback control requires a Premium account (see the [Spotify section](#spotify-optional)).
 
 A `Sync: +1.0s` toast appears briefly after each nudge. The sync offset is **saved per-song** in the lyrics cache and restored automatically.
 
 ## Click-to-Seek
 
-Click any visible lyric line to jump the YouTube video to that exact timestamp — skip forward or backward through the song instantly.
+Click any visible lyric line to jump to that exact timestamp — skip forward or backward through the song instantly. Works for both sources: it seeks the active YouTube tab via the extension, or the active Spotify device via the Web API.
 
 The overlay only appears while a song is playing, and hides itself when playback stops.
 
@@ -207,11 +209,13 @@ While a video is simply **paused** the overlay stays put — pausing doesn't hid
 
 ## Multi-Tab Support
 
-If you have multiple YouTube tabs open, only one drives the lyrics at a time:
+If you have multiple sources active, only one drives the lyrics at a time:
 
-- The first tab that reports it is playing claims the lock.
-- Other tabs are ignored, so the lyrics don't flicker between songs.
-- The lock releases when the active tab pauses, navigates to a new video, or closes, letting another playing tab take over.
+- The first source that reports it is playing claims the lock.
+- Other sources are ignored, so the lyrics don't flicker between songs.
+- The lock releases when the active source pauses, navigates to a new video, or disconnects, letting another playing source take over.
+
+This applies to both YouTube tabs and Spotify — whichever is actively playing owns the lyrics, and transport buttons always target the lock holder (so the play/pause icon never flickers between competing sources).
 
 ## Lyrics Sources
 
