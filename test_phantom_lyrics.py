@@ -23,6 +23,9 @@ from spotify_client import (
     parse_playback,
     interpolate_position,
     is_premium_required,
+    is_missing_permissions,
+    has_required_scopes,
+    SCOPES,
     SpotifyClient,
 )
 from config import _load_spotify_client_id
@@ -260,6 +263,32 @@ def test_premium_required_false_for_empty_body():
     assert is_premium_required({}) is False
 
 
+# ─── Spotify: scope handling ──────────────────────────────────
+
+def test_has_required_scopes_true_for_full_grant():
+    assert has_required_scopes(SCOPES) is True
+
+def test_has_required_scopes_true_when_reordered_with_extras():
+    granted = "user-read-currently-playing extra user-modify-playback-state user-read-playback-state"
+    assert has_required_scopes(granted) is True
+
+def test_has_required_scopes_false_when_control_scope_missing():
+    # The exact real-world failure: read scope present, modify scope absent.
+    granted = "user-read-playback-state user-read-currently-playing"
+    assert has_required_scopes(granted) is False
+
+def test_has_required_scopes_false_for_empty():
+    assert has_required_scopes("") is False
+
+def test_missing_permissions_true_for_scope_error():
+    body = {"error": {"status": 401, "message": "Permissions missing"}}
+    assert is_missing_permissions(body) is True
+
+def test_missing_permissions_false_for_expired_token():
+    body = {"error": {"status": 401, "message": "The access token expired"}}
+    assert is_missing_permissions(body) is False
+
+
 # ─── Spotify: control gating ──────────────────────────────────
 
 def test_control_short_circuits_when_disabled():
@@ -318,6 +347,12 @@ if __name__ == "__main__":
         test_premium_required_true_from_message_without_reason,
         test_premium_required_false_for_restriction_violated,
         test_premium_required_false_for_empty_body,
+        test_has_required_scopes_true_for_full_grant,
+        test_has_required_scopes_true_when_reordered_with_extras,
+        test_has_required_scopes_false_when_control_scope_missing,
+        test_has_required_scopes_false_for_empty,
+        test_missing_permissions_true_for_scope_error,
+        test_missing_permissions_false_for_expired_token,
         test_control_short_circuits_when_disabled,
         test_client_id_env_var_takes_precedence,
     ]

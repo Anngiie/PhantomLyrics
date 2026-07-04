@@ -134,6 +134,29 @@ def is_premium_required(error_body: dict) -> bool:
     return "premium required" in str(err.get("message", "")).lower()
 
 
+def is_missing_permissions(error_body: dict) -> bool:
+    """
+    True if a 401 body is Spotify's scope error ("Permissions missing"), as
+    opposed to an expired token. Refreshing renews an expired token but keeps
+    the same scopes, so a scope error needs a full re-authorization instead of
+    a refresh-and-retry.
+    """
+    msg = str((error_body.get("error") or {}).get("message", "")).lower()
+    return "permissions missing" in msg
+
+
+def has_required_scopes(granted_scope: str) -> bool:
+    """
+    True if a space-separated granted-scope string covers every scope in
+    SCOPES. A token minted before the playback-control scope was requested
+    keeps its narrower scopes even across refreshes, which shows up as a 401
+    "Permissions missing" on every control call — so we check up front and
+    re-authorize instead of failing forever.
+    """
+    granted = set(granted_scope.split())
+    return all(scope in granted for scope in SCOPES.split())
+
+
 # ─── Callback server for the OAuth redirect ──────────────────────
 
 
@@ -184,19 +207,33 @@ class SpotifyClient:
 
     def ensure_authorized(self, interactive: bool = True) -> bool:
         """
-        Make sure we hold a usable access token, running the browser auth flow
-        once if needed. Returns True on success. Blocking.
+        Make sure we hold a usable access token *with the scopes we need*,
+        running the browser auth flow once if needed. Returns True on success.
+        Blocking.
+
+        A token stored before the playback-control scope was added keeps its
+        old scopes across refreshes, so we re-authorize when the stored grant
+        is missing a scope rather than let every control call 401.
         """
-        if self._access_token():
+        if self._access_token() and self._has_required_scopes():
             return True
         if not interactive:
             return False
+        if self._token is not None and not self._has_required_scopes():
+            logger.warning(
+                "Stored Spotify token predates the playback-control scope; "
+                "re-authorizing so play/pause/next/seek work."
+            )
         try:
             self._run_auth_flow()
         except Exception:
             logger.exception("Spotify authorization failed.")
             return False
         return self._token is not None
+
+    def _has_required_scopes(self) -> bool:
+        """Whether the current token was granted every scope in SCOPES."""
+        return bool(self._token) and has_required_scopes(self._token.get("scope", ""))
 
     def _run_auth_flow(self) -> None:
         """Open the browser, capture the redirect code, exchange it for tokens."""
@@ -222,6 +259,7 @@ class SpotifyClient:
         }, timeout=15)
         resp.raise_for_status()
         self._store_token(resp.json())
+        self.can_control = True  # a fresh grant may restore control (new scopes/plan)
         logger.info("Spotify authorized successfully.")
 
     def _capture_auth_code(self, auth_url: str, expected_state: str) -> str:
@@ -390,6 +428,20 @@ class SpotifyClient:
             return False
 
         if resp.status_code == 401:
+            try:
+                body = resp.json()
+            except ValueError:
+                body = {}
+            if is_missing_permissions(body):
+                # Scope problem, not expiry: a refresh keeps the same scopes,
+                # so stop trying until the user reconnects (tray → Connect
+                # Spotify), which re-runs consent and grants the control scope.
+                self.can_control = False
+                logger.warning(
+                    "Spotify playback control needs re-consent — reconnect via "
+                    "the tray menu 'Connect Spotify'."
+                )
+                return False
             self._force_refresh()
             token = self._access_token()
             if not token:
