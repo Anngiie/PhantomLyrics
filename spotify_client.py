@@ -118,6 +118,22 @@ def interpolate_position(base_pos_s: float, elapsed_s: float, is_playing: bool,
     return pos
 
 
+def is_premium_required(error_body: dict) -> bool:
+    """
+    True when a Spotify 403 body is the *permanent* "Premium required" block —
+    the account can't control playback at all — rather than a transient
+    contextual 403 like "Restriction violated" (reason UNKNOWN) that a Premium
+    account also hits, e.g. skipping to previous at the start of a queue.
+
+    Only the permanent case should latch the controls off; a transient 403
+    should fail just the one command and leave the buttons working.
+    """
+    err = error_body.get("error") or {}
+    if err.get("reason") == "PREMIUM_REQUIRED":
+        return True
+    return "premium required" in str(err.get("message", "")).lower()
+
+
 # ─── Callback server for the OAuth redirect ──────────────────────
 
 
@@ -151,7 +167,8 @@ class SpotifyClient:
     Handles PKCE auth, token persistence/refresh, and Web API calls.
 
     Reads (``get_playback``) work on any account; control methods require
-    Premium — a 403 flips ``can_control`` off so the app can stop trying.
+    Premium. A confirmed "Premium required" 403 flips ``can_control`` off so
+    the app stops hitting the control endpoints for the rest of the session.
     """
 
     def __init__(self, client_id: str, redirect_port: int = 8888) -> None:
@@ -358,6 +375,10 @@ class SpotifyClient:
         return False
 
     def _control(self, method: str, path: str, params: Optional[dict] = None) -> bool:
+        # Once we've confirmed the account isn't Premium, stop hitting the API
+        # on every button press — the controls have disabled themselves.
+        if not self.can_control:
+            return False
         token = self._access_token()
         if not token:
             return False
@@ -380,8 +401,18 @@ class SpotifyClient:
                 return False
 
         if resp.status_code == 403:
-            self.can_control = False
-            logger.warning("Spotify playback control unavailable (Premium required?).")
+            try:
+                body = resp.json()
+            except ValueError:
+                body = {}
+            if is_premium_required(body):
+                self.can_control = False
+                logger.warning("Spotify playback control disabled — account is not Premium.")
+            else:
+                # Transient/contextual 403 (e.g. "Restriction violated") — a
+                # Premium account hits these too, so don't disable the controls.
+                logger.debug("Spotify control %s %s -> 403: %s",
+                             method, path, resp.text[:120])
             return False
         if resp.status_code not in (200, 202, 204):
             logger.debug("Spotify control %s %s -> %s: %s",

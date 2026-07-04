@@ -18,7 +18,13 @@ import os
 from title_utils import clean_youtube_title, split_artist_title, resolve_song, clean_artist
 from lyrics_fetcher import parse_lrc, _title_similarity
 from phantom_lyrics import decide_lock
-from spotify_client import make_pkce_pair, parse_playback, interpolate_position
+from spotify_client import (
+    make_pkce_pair,
+    parse_playback,
+    interpolate_position,
+    is_premium_required,
+    SpotifyClient,
+)
 from config import _load_spotify_client_id
 
 
@@ -234,6 +240,39 @@ def test_interpolate_ignores_negative_elapsed():
     assert interpolate_position(10.0, -3.0, True, 200.0) == 10.0
 
 
+# ─── Spotify: is_premium_required ─────────────────────────────
+
+def test_premium_required_true_from_reason():
+    body = {"error": {"status": 403, "message": "Player command failed: Premium required",
+                      "reason": "PREMIUM_REQUIRED"}}
+    assert is_premium_required(body) is True
+
+def test_premium_required_true_from_message_without_reason():
+    body = {"error": {"status": 403, "message": "Player command failed: Premium required"}}
+    assert is_premium_required(body) is True
+
+def test_premium_required_false_for_restriction_violated():
+    body = {"error": {"status": 403, "message": "Player command failed: Restriction violated",
+                      "reason": "UNKNOWN"}}
+    assert is_premium_required(body) is False
+
+def test_premium_required_false_for_empty_body():
+    assert is_premium_required({}) is False
+
+
+# ─── Spotify: control gating ──────────────────────────────────
+
+def test_control_short_circuits_when_disabled():
+    # can_control off → control calls return False without touching the network.
+    client = SpotifyClient("fake_client_id")
+    client.can_control = False
+    assert client.play() is False
+    assert client.pause() is False
+    assert client.next() is False
+    assert client.previous() is False
+    assert client.seek(1000) is False
+
+
 # ─── Spotify: Client ID override ──────────────────────────────
 
 def test_client_id_env_var_takes_precedence():
@@ -275,6 +314,11 @@ if __name__ == "__main__":
         test_parse_playback_none_when_no_item, test_parse_playback_handles_missing_progress,
         test_interpolate_advances_while_playing, test_interpolate_frozen_while_paused,
         test_interpolate_clamps_to_duration, test_interpolate_ignores_negative_elapsed,
+        test_premium_required_true_from_reason,
+        test_premium_required_true_from_message_without_reason,
+        test_premium_required_false_for_restriction_violated,
+        test_premium_required_false_for_empty_body,
+        test_control_short_circuits_when_disabled,
         test_client_id_env_var_takes_precedence,
     ]
     passed = 0
