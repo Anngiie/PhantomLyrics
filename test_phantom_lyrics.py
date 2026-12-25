@@ -165,6 +165,16 @@ def test_title_only_search_needs_same_title_and_length():
         assert _search_lrclib("", "Suza", 200.0).synced_lines[0].text == "Right"
         assert _search_lrclib("", "Suza", 300.0) is None
 
+def test_artist_search_skips_other_songs_by_the_artist():
+    other = {"id": 1, "trackName": "U tvoj osmeh stane sve", "artistName": "Obojeni Program", "syncedLyrics": "[00:01.00]Other"}
+    right = {"id": 2, "trackName": "Kako to misliš: mi", "artistName": "Obojeni Program", "plainLyrics": "Right"}
+    with (
+        patch.object(lyrics_fetcher._session, "get") as get,
+        patch.object(lyrics_fetcher, "_fetch_by_id", return_value=None),
+    ):
+        get.return_value.json.return_value = [other, right]
+        assert _search_lrclib("Obojeni Program", "Kako to misliš mi").plain_lyrics == "Right"
+
 def test_fallback_keeps_plain_lyrics_unless_it_has_synced():
     plain = LyricsResult(plain_lyrics="LRCLib")
     unsynced = LyricsResult(plain_lyrics="YouTube Music")
@@ -425,6 +435,7 @@ if __name__ == "__main__":
         test_similarity_ignores_accents_and_punctuation,
         test_similarity_partial_match_needs_whole_words,
         test_title_only_search_needs_same_title_and_length,
+        test_artist_search_skips_other_songs_by_the_artist,
         test_fallback_keeps_plain_lyrics_unless_it_has_synced,
         test_parse_ytmusic_songs,
         test_pick_ytmusic_song_finds_artist_in_video_title,

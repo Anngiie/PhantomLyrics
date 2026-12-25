@@ -299,7 +299,7 @@ def _search_lrclib(artist: str, title: str, duration: float = 0.0) -> Optional[L
     """
     Search LRCLib for lyrics (primary source).
 
-    With a duration, only entries with the same title and length count.
+    With a duration, only entries of that length count.
     """
     logger.info(f"Searching LRCLib for: {artist} - {title}")
     query = f"{artist} {title}".strip()
@@ -316,11 +316,12 @@ def _search_lrclib(artist: str, title: str, duration: float = 0.0) -> Optional[L
         logger.error(f"LRCLib search failed: {e}")
         return None
 
+    # LRCLib also matches album names, so it can return other songs by the artist.
+    results = [r for r in results if _title_similarity(r["trackName"], title) >= 0.8]
     if duration:
         results = [
             r for r in results
-            if _title_similarity(r["trackName"], title) >= 0.8
-            and abs((r["duration"] or 0) - duration) <= _DURATION_TOLERANCE
+            if abs((r["duration"] or 0) - duration) <= _DURATION_TOLERANCE
         ]
 
     if not results:
