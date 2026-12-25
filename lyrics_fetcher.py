@@ -186,7 +186,7 @@ def _save_cache_to_disk() -> None:
     try:
         _CACHE_DIR.mkdir(parents=True, exist_ok=True)
         payload = {key: _serialize_result(r) for key, r in _cache.items()}
-        _CACHE_FILE.write_text(json.dumps(payload, ensure_ascii=False))
+        _CACHE_FILE.write_text(json.dumps(payload))
     except Exception:
         logger.debug("Could not write lyrics cache to disk.", exc_info=True)
 
