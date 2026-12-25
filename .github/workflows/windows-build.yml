@@ -59,6 +59,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: PhantomLyrics-windows.zip
+          skip-decompress: true
       - run: gh release upload "$TAG" PhantomLyrics-windows.zip --repo "$GITHUB_REPOSITORY" --clobber
         env:
           TAG: ${{ github.event.release.tag_name }}
