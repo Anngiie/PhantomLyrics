@@ -54,6 +54,7 @@ _CLEANUP_PATTERNS: list[tuple[re.Pattern, str]] = [
 
 # Separator between artist and title: hyphen, en-dash (U+2013), or em-dash (U+2014)
 _ARTIST_TITLE_SEPARATOR_RE = re.compile(r"\s*[-\u2013\u2014]\s*")
+_SPACED_SEPARATOR_RE = re.compile(r"\s+[-\u2013\u2014]\s+")
 
 # YouTube auto-generated artist channels are named "Artist - Topic".
 _TOPIC_SUFFIX_RE = re.compile(r"\s*[-\u2013\u2014]\s*Topic\s*$", re.IGNORECASE)
@@ -87,7 +88,8 @@ def split_artist_title(cleaned_title: str) -> tuple[str, str]:
     Split a cleaned title like "Artist - Song Name" into (artist, title).
 
     Uses the first dash (hyphen "-", en-dash "–", or em-dash "—") as the
-    delimiter, since YouTube titles use various dash styles.
+    delimiter, since YouTube titles use various dash styles. A dash with spaces
+    around it wins, so "Jay-Z - 99 Problems" keeps "Jay-Z" whole.
 
     Args:
         cleaned_title: Cleaned title string.
@@ -95,7 +97,10 @@ def split_artist_title(cleaned_title: str) -> tuple[str, str]:
     Returns:
         Tuple of (artist, song_title).
     """
-    match = _ARTIST_TITLE_SEPARATOR_RE.search(cleaned_title)
+    match = (
+        _SPACED_SEPARATOR_RE.search(cleaned_title)
+        or _ARTIST_TITLE_SEPARATOR_RE.search(cleaned_title)
+    )
     if match:
         artist = cleaned_title[: match.start()].strip()
         title = cleaned_title[match.end() :].strip()

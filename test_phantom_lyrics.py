@@ -74,6 +74,9 @@ def test_split_em_dash():
     assert artist == "Artist"
     assert title == "Song"
 
+def test_split_keeps_hyphenated_artist():
+    assert split_artist_title("Jay-Z - 99 Problems") == ("Jay-Z", "99 Problems")
+
 def test_split_no_separator():
     artist, title = split_artist_title("Just A Title")
     assert artist == ""
@@ -324,7 +327,7 @@ if __name__ == "__main__":
         test_clean_tab_counter_prefix, test_clean_bracketed_tags,
         test_clean_no_tags, test_clean_empty_string,
         test_split_hyphen, test_split_en_dash, test_split_em_dash,
-        test_split_no_separator,
+        test_split_keeps_hyphenated_artist, test_split_no_separator,
         test_parse_basic_lrc, test_parse_skips_metadata_tags,
         test_parse_empty_string, test_parse_multiple_timestamps_per_line,
         test_parse_variable_fraction_digits,
