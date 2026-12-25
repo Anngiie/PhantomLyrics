@@ -243,7 +243,7 @@ class PhantomLyricsApp:
             bool(data.get("hasMetadata", False)),
         )
         if title:
-            self._on_song_change(artist, title)
+            self._on_song_change(artist, title, data.get("duration") or 0.0)
 
         self._overlay.set_timestamp(current_time)
 
@@ -317,7 +317,7 @@ class PhantomLyricsApp:
         """Run a blocking Spotify Web API call off the Qt thread."""
         threading.Thread(target=fn, args=args, daemon=True).start()
 
-    def _on_song_change(self, artist: str, title: str) -> None:
+    def _on_song_change(self, artist: str, title: str, duration: float) -> None:
         """
         Called when a new song is detected (via the WebSocket title).
 
@@ -326,6 +326,7 @@ class PhantomLyricsApp:
         Args:
             artist: Detected artist name.
             title: Detected song title.
+            duration: Length in seconds, or 0 if unknown.
         """
         if not title:
             return
@@ -360,21 +361,21 @@ class PhantomLyricsApp:
         # Fetch lyrics in a background thread to avoid blocking Qt
         fetch_thread = threading.Thread(
             target=self._fetch_and_apply_lyrics,
-            args=(artist, title),
+            args=(artist, title, duration),
             name=f"fetch-{artist}-{title}",
             daemon=True,
         )
         fetch_thread.start()
 
-    def _fetch_and_apply_lyrics(self, artist: str, title: str) -> None:
+    def _fetch_and_apply_lyrics(self, artist: str, title: str, duration: float) -> None:
         """
-        Background thread: query LRCLib and push results to the overlay.
+        Background thread: look up lyrics and push results to the overlay.
 
         Uses a lock to prevent concurrent fetches from stepping on
         each other (in case of rapid title changes).
         """
         with self._fetch_lock:
-            result = search_lyrics(artist, title)
+            result = search_lyrics(artist, title, duration)
 
         # The song may have changed while this fetch was running (threading.Lock
         # isn't FIFO, so a slow fetch can finish last) — drop stale results so

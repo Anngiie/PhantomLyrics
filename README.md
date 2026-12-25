@@ -16,14 +16,14 @@ The overlay sits on top of your game with Lock Overlay mode — you see the lyri
 ```
 YouTube ──► Browser Extension ──WebSocket──► Python App
     │                                            │
-    └── Page Title ──► Title Parser ──► Lyrics Fetch (LRCLib → NetEase)
+    └── Page Title ──► Title Parser ──► Lyrics Fetch (LRCLib → YouTube Music)
                                                  │
                                     PySide6 Overlay Window ◄──
 ```
 
 1. **Browser Extension** (Firefox or Chromium) sends the video timestamp and track info via WebSocket, and accepts playback commands back (works even with the YouTube tab in the background).
 2. **Track info** comes from the page's MediaSession metadata (artist, title, album) when the browser provides it, falling back to parsing the page title.
-3. **Lyrics Fetcher** queries LRCLib first, then falls back to NetEase Cloud Music for tracks LRCLib doesn't have. Results are cached to disk.
+3. **Lyrics Fetcher** queries LRCLib first, then falls back to YouTube Music for tracks LRCLib doesn't have synced. Results are cached to disk.
 4. **PySide6 Overlay** displays lyrics in a transparent, always-on-top, draggable window, with hover controls for sync offset and playback.
 
 ## Project Structure
@@ -34,7 +34,7 @@ Phantom Lyrics/
 ├── overlay.py             # PySide6 transparent overlay window
 ├── websocket_server.py    # Local WebSocket server (receives timestamps)
 ├── title_utils.py         # YouTube title cleaning + artist/title splitting
-├── lyrics_fetcher.py      # LRCLib + NetEase API client, LRC parser, disk cache
+├── lyrics_fetcher.py      # LRCLib + YouTube Music client, LRC parser, disk cache
 ├── config.py              # User settings (load/save from ~/.phantom_lyrics/config.json)
 ├── settings_dialog.py     # Settings dialog (font, opacity, layout, auto-hide)
 ├── tray.py                # System tray icon (toggle, reset, settings, quit)
@@ -223,11 +223,11 @@ This applies to both YouTube tabs and Spotify — whichever is actively playing 
 
 ## Lyrics Sources
 
-The app queries lyrics APIs in order and uses the first hit:
+The app looks for synced lyrics in this order, and shows unsynced ones if that's all it finds:
 
 1. **Disk cache** (`~/.phantom_lyrics/lyrics_cache.json`) — previously played songs load instantly, even offline. Holds up to 100 songs.
-2. **[LRCLib](https://lrclib.net)** — free, open-source lyrics database (primary source).
-3. **[NetEase Cloud Music](https://music.163.com)** — large database, strong for Asian music and niche tracks where LRCLib has gaps (fallback source, no API key needed).
+2. **[LRCLib](https://lrclib.net)** — free, open-source lyrics database (primary source). If the artist and title find nothing, the app searches again by title and song length.
+3. **[YouTube Music](https://music.youtube.com)** — fills gaps in LRCLib (fallback source, no account or API key needed). It has no official lyrics API, so this may stop working if YouTube changes its site.
 
 If no source has the song, the overlay shows "No lyrics found for this song."
 
@@ -282,7 +282,7 @@ The overlay is **free-draggable** — no lock, no hotkey, no toggle.
 | Lyrics not syncing | Check the terminal for "Client connected" — if not, reload the extension (Firefox: `about:debugging`, Chrome: `chrome://extensions`) |
 | Lyrics slightly off | Hover over the overlay and use the `[−]` / `[+]` buttons to nudge sync. The offset is saved per-song. |
 | Can't click things behind overlay | The overlay is always grabbable, so clicks on it don't pass through. Drag it out of the way first. |
-| "No lyrics found" | The song isn't in LRCLib or NetEase. The app queries both automatically. |
+| "No lyrics found" | The song isn't in LRCLib or YouTube Music. You can [add its lyrics to LRCLib](https://lrclib.net) for free. |
 | Antivirus flags the built `.exe` | Unsigned PyInstaller apps are sometimes flagged by mistake. [Report it to Microsoft](https://www.microsoft.com/en-us/wdsi/filesubmission) as a false positive, or run from source. |
 | Multiple tabs cause flicker | The app locks onto the actively playing tab. Make sure only one tab is actually playing audio. |
 
@@ -292,7 +292,7 @@ The overlay is **free-draggable** — no lock, no hotkey, no toggle.
 - **PySide6** — Transparent overlay GUI
 - **pywin32** — Windows API (layered window, no-focus, window enumeration)
 - **websockets** — Async WebSocket server
-- **requests** — LRCLib + NetEase API client
+- **requests** — LRCLib + YouTube Music client
 - **pynput** — Global hotkey for Lock Overlay toggle on Linux (Windows uses `RegisterHotKey`)
 - **Firefox + Chromium WebExtension** — YouTube timestamp extraction (supports all major browsers)
 - **Spotify Web API** — track + playback position over Spotify Connect (OAuth PKCE, no extension)
@@ -300,5 +300,5 @@ The overlay is **free-draggable** — no lock, no hotkey, no toggle.
 ## Credits
 
 - Lyrics data from [LRCLib](https://lrclib.net) — a free, open-source lyrics database.
-- Fallback lyrics from [NetEase Cloud Music](https://music.163.com).
+- Fallback lyrics from [YouTube Music](https://music.youtube.com).
 - Inspired by the desire to read lyrics without alt-tabbing during games.
