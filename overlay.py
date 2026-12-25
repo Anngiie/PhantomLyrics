@@ -10,6 +10,7 @@ import json
 import logging
 import sys
 import time
+from ctypes import wintypes
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -86,10 +87,12 @@ _CONTROL_ROW = ["minus", "prev", "playpause", "next", "plus"]
 CONFIG_DIR = Path.home() / ".phantom_lyrics"
 POSITION_FILE = CONFIG_DIR / "overlay_position.json"
 
-# Gaming mode hotkey — toggles click-through so clicks pass through the
-# overlay to the game behind it. Uses a global hotkey (pynput) so it works
-# even when the game has keyboard focus.
-GAMING_TOGGLE_HOTKEY = '<ctrl>+<alt>+<space>'
+# Gaming mode hotkey (Ctrl+Alt+Space) — toggles click-through so clicks pass
+# through the overlay to the game behind it, even when the game has focus.
+GAMING_TOGGLE_HOTKEY = '<ctrl>+<alt>+<space>'  # pynput syntax
+WIN32_HOTKEY_ID = 1
+WM_HOTKEY = 0x0312
+MOD_NOREPEAT = 0x4000  # missing from win32con
 
 
 # ─── The Overlay Widget ────────────────────────────────────────
@@ -286,6 +289,41 @@ class LyricsOverlay(QWidget):
 
     def _init_hotkey(self) -> None:
         """Register a global hotkey to toggle gaming (click-through) mode."""
+        if sys.platform == "win32":
+            self._register_win32_hotkey()
+        else:
+            self._start_pynput_hotkey()
+
+    def _register_win32_hotkey(self) -> None:
+        """
+        Ask Windows to send WM_HOTKEY to nativeEvent. pynput would work too, but
+        it hooks every key press, which antivirus flags as a keylogger.
+        """
+        try:
+            import win32con
+            import win32gui
+
+            win32gui.RegisterHotKey(
+                int(self.winId()),
+                WIN32_HOTKEY_ID,
+                win32con.MOD_CONTROL | win32con.MOD_ALT | MOD_NOREPEAT,
+                win32con.VK_SPACE,
+            )
+            logger.info("Gaming toggle hotkey registered: Ctrl+Alt+Space")
+        except Exception:
+            # Also happens when another app already owns the combination.
+            logger.exception("Could not register global hotkey.")
+
+    def nativeEvent(self, event_type, message):
+        """Toggle gaming mode when Windows reports the registered hotkey."""
+        if event_type == b"windows_generic_MSG":
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == WM_HOTKEY and msg.wParam == WIN32_HOTKEY_ID:
+                self.toggle_gaming_mode()
+                return True, 0
+        return False, 0
+
+    def _start_pynput_hotkey(self) -> None:
         try:
             from pynput import keyboard
         except ImportError:

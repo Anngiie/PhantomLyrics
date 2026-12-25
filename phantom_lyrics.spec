@@ -15,13 +15,15 @@ Run it directly:
     dist/PhantomLyrics/PhantomLyrics.exe
 """
 
+import os
 import sys
 from PyInstaller.utils.hooks import collect_submodules
 
 # PySide6 has many Qt plugins (platforms, styles, image formats) that must
 # be collected explicitly so the packaged app can create a QApplication.
 hiddenimports = ["websockets"]
-hiddenimports += collect_submodules("pynput")
+if sys.platform != "win32":
+    hiddenimports += collect_submodules("pynput")
 
 datas = [("notes.ico", ".")]   # Bundle the tray icon with the exe
 binaries = []
@@ -43,11 +45,39 @@ a = Analysis(
         "unittest",
         "pydoc",
         "pdb",
+        # Its keyboard hook looks like a keylogger to antivirus. Windows uses
+        # RegisterHotKey, but an old venv may still have pynput installed.
+        *(["pynput"] if sys.platform == "win32" else []),
     ],
     noarchive=False,
 )
 
 pyz = PYZ(a.pure)
+
+# Shown in the exe's Properties > Details. CI sets the version from the release tag.
+version_info = None
+if sys.platform == "win32":
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo, StringFileInfo, StringStruct, StringTable,
+        VarFileInfo, VarStruct, VSVersionInfo,
+    )
+
+    version = os.environ.get("PHANTOM_LYRICS_VERSION", "0.0.0")
+    numbers = (*map(int, version.split(".")), 0)
+    version_info = VSVersionInfo(
+        ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
+        kids=[
+            StringFileInfo([StringTable("040904B0", [
+                StringStruct("CompanyName", "Anngiie"),
+                StringStruct("FileDescription", "Phantom Lyrics"),
+                StringStruct("FileVersion", version),
+                StringStruct("OriginalFilename", "PhantomLyrics.exe"),
+                StringStruct("ProductName", "Phantom Lyrics"),
+                StringStruct("ProductVersion", version),
+            ])]),
+            VarFileInfo([VarStruct("Translation", [0x0409, 1200])]),
+        ],
+    )
 
 exe = EXE(
     pyz,
@@ -58,7 +88,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,              # UPX-packed files trigger antivirus false positives
     console=False,          # No terminal window — tray icon is the UI
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -66,6 +96,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon="notes.ico",          # Custom app icon (music note)
+    version=version_info,
 )
 
 coll = COLLECT(
@@ -73,7 +104,6 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
-    upx_exclude=[],
+    upx=False,
     name="PhantomLyrics",
 )

@@ -279,6 +279,7 @@ The overlay is **free-draggable** — no lock, no hotkey, no toggle.
 | Lyrics slightly off | Hover over the overlay and use the `[−]` / `[+]` buttons to nudge sync. The offset is saved per-song. |
 | Can't click things behind overlay | The overlay is always grabbable, so clicks on it don't pass through. Drag it out of the way first. |
 | "No lyrics found" | The song isn't in LRCLib or NetEase. The app queries both automatically. |
+| Antivirus flags the built `.exe` | Unsigned PyInstaller apps are sometimes flagged by mistake. [Report it to Microsoft](https://www.microsoft.com/en-us/wdsi/filesubmission) as a false positive, or run from source. |
 | Multiple tabs cause flicker | The app locks onto the actively playing tab. Make sure only one tab is actually playing audio. |
 
 ## Tech Stack
@@ -288,7 +289,7 @@ The overlay is **free-draggable** — no lock, no hotkey, no toggle.
 - **pywin32** — Windows API (layered window, no-focus, window enumeration)
 - **websockets** — Async WebSocket server
 - **requests** — LRCLib + NetEase API client
-- **pynput** — Global hotkey for Lock Overlay toggle
+- **pynput** — Global hotkey for Lock Overlay toggle on Linux (Windows uses `RegisterHotKey`)
 - **Firefox + Chromium WebExtension** — YouTube timestamp extraction (supports all major browsers)
 - **Spotify Web API** — track + playback position over Spotify Connect (OAuth PKCE, no extension)
 

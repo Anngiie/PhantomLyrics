@@ -14,5 +14,5 @@ websockets>=12.0
 # HTTP requests for LRCLib API
 requests>=2.31.0
 
-# Global hotkey listener for gaming-mode toggle (click-through lock)
-pynput>=1.7.6
+# Global hotkey for the click-through lock (Windows uses RegisterHotKey instead)
+pynput>=1.7.6; sys_platform != "win32"
