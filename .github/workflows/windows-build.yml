@@ -43,7 +43,7 @@ jobs:
           & $defender -SignatureUpdate
           & $defender -Scan -ScanType 3 -File "$pwd\dist\PhantomLyrics" -DisableRemediation
 
-      - run: Compress-Archive dist/PhantomLyrics PhantomLyrics-windows.zip
+      - run: Compress-Archive dist/PhantomLyrics, chrome_extension, firefox_extension PhantomLyrics-windows.zip
       - uses: actions/upload-artifact@v7
         with:
           path: PhantomLyrics-windows.zip
@@ -59,6 +59,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: PhantomLyrics-windows.zip
+          skip-decompress: true
       - run: gh release upload "$TAG" PhantomLyrics-windows.zip --repo "$GITHUB_REPOSITORY" --clobber
         env:
           TAG: ${{ github.event.release.tag_name }}
