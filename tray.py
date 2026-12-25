@@ -119,7 +119,7 @@ class TrayController(QObject):
         # ── Context menu (right-click) ──
         menu = QMenu()
 
-        toggle_action = QAction("Hide overlay", menu)
+        toggle_action = QAction("Show/hide overlay", menu)
         toggle_action.triggered.connect(self._toggle_visibility)
         menu.addAction(toggle_action)
 
@@ -131,6 +131,10 @@ class TrayController(QObject):
         self._gaming_action.setCheckable(True)
         self._gaming_action.triggered.connect(self._toggle_gaming_mode)
         menu.addAction(self._gaming_action)
+        # The hotkey toggles the lock too, so refresh the checkmark on open.
+        menu.aboutToShow.connect(
+            lambda: self._gaming_action.setChecked(self._overlay.gaming_mode)
+        )
 
         settings_action = QAction("Settings...", menu)
         settings_action.triggered.connect(self._open_settings)
@@ -162,11 +166,8 @@ class TrayController(QObject):
             self._toggle_visibility()
 
     def _toggle_visibility(self) -> None:
-        """Show or hide the overlay and update the menu label."""
-        if self._overlay.isVisible():
-            self._overlay.hide()
-        else:
-            self._overlay.show()
+        """Show or hide the overlay."""
+        self._overlay.set_visible(not self._overlay.isVisible())
 
     def _toggle_gaming_mode(self) -> None:
         """Toggle click-through gaming mode from the tray menu."""

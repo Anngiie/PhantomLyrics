@@ -10,6 +10,7 @@ import json
 import logging
 import sys
 import time
+from ctypes import wintypes
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -86,10 +87,12 @@ _CONTROL_ROW = ["minus", "prev", "playpause", "next", "plus"]
 CONFIG_DIR = Path.home() / ".phantom_lyrics"
 POSITION_FILE = CONFIG_DIR / "overlay_position.json"
 
-# Gaming mode hotkey — toggles click-through so clicks pass through the
-# overlay to the game behind it. Uses a global hotkey (pynput) so it works
-# even when the game has keyboard focus.
-GAMING_TOGGLE_HOTKEY = '<ctrl>+<alt>+<space>'
+# Gaming mode hotkey (Ctrl+Alt+Space) — toggles click-through so clicks pass
+# through the overlay to the game behind it, even when the game has focus.
+GAMING_TOGGLE_HOTKEY = '<ctrl>+<alt>+<space>'  # pynput syntax
+WIN32_HOTKEY_ID = 1
+WM_HOTKEY = 0x0312
+MOD_NOREPEAT = 0x4000  # missing from win32con
 
 
 # ─── The Overlay Widget ────────────────────────────────────────
@@ -111,7 +114,7 @@ class LyricsOverlay(QWidget):
     timestamp_received = Signal(float)                 # current playback time (s)
     playback_state_received = Signal(bool)             # True when video is playing
     activity_pinged = Signal()
-    sync_offset_changed = Signal(str, str, float)      # (artist, title, new_offset)
+    sync_offset_changed = Signal(float)                # new offset (seconds)
     gaming_toggle_requested = Signal()                 # global hotkey to Qt thread
     transport_requested = Signal(str)                  # "prev" / "playpause" / "next"
     seek_requested = Signal(float)                     # seek to timestamp (seconds)
@@ -139,6 +142,7 @@ class LyricsOverlay(QWidget):
         self._pressed_until: float = 0.0                  # Monotonic time the press flash ends
         self._feedback_text: str = ""                     # Temporary toast text (e.g. "Sync: +1.0s")
         self._feedback_until: float = 0.0                 # Monotonic time when the toast expires
+        self._hidden_by_user: bool = False                # Hidden from the tray; stay hidden
         self._gaming_mode: bool = False                   # Click-through lock for gaming
         self._hotkey_listener = None                      # pynput global hotkey listener
 
@@ -187,6 +191,7 @@ class LyricsOverlay(QWidget):
 
     def set_visible(self, visible: bool) -> None:
         """Show or hide the overlay (for the tray icon toggle)."""
+        self._hidden_by_user = not visible
         if visible:
             self.show()
         else:
@@ -286,6 +291,41 @@ class LyricsOverlay(QWidget):
 
     def _init_hotkey(self) -> None:
         """Register a global hotkey to toggle gaming (click-through) mode."""
+        if sys.platform == "win32":
+            self._register_win32_hotkey()
+        else:
+            self._start_pynput_hotkey()
+
+    def _register_win32_hotkey(self) -> None:
+        """
+        Ask Windows to send WM_HOTKEY to nativeEvent. pynput would work too, but
+        it hooks every key press, which antivirus flags as a keylogger.
+        """
+        try:
+            import win32con
+            import win32gui
+
+            win32gui.RegisterHotKey(
+                int(self.winId()),
+                WIN32_HOTKEY_ID,
+                win32con.MOD_CONTROL | win32con.MOD_ALT | MOD_NOREPEAT,
+                win32con.VK_SPACE,
+            )
+            logger.info("Gaming toggle hotkey registered: Ctrl+Alt+Space")
+        except Exception:
+            # Also happens when another app already owns the combination.
+            logger.exception("Could not register global hotkey.")
+
+    def nativeEvent(self, event_type, message):
+        """Toggle gaming mode when Windows reports the registered hotkey."""
+        if event_type == b"windows_generic_MSG":
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == WM_HOTKEY and msg.wParam == WIN32_HOTKEY_ID:
+                self.toggle_gaming_mode()
+                return True, 0
+        return False, 0
+
+    def _start_pynput_hotkey(self) -> None:
         try:
             from pynput import keyboard
         except ImportError:
@@ -342,6 +382,11 @@ class LyricsOverlay(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
+        # Only what this paint draws is clickable, so a leftover lyric line
+        # can't turn a drag on "No lyrics found" into a seek.
+        self._lyric_line_rects.clear()
+        self._control_btn_rects.clear()
+
         # Near-invisible fill across the whole window so every pixel is
         # grabbable for drag-and-drop (layered windows hit-test by pixel alpha;
         # fully transparent areas would otherwise ignore mouse clicks).
@@ -396,13 +441,11 @@ class LyricsOverlay(QWidget):
             return
 
         if not self._lyric_lines:
-            self._lyric_line_rects.clear()
             painter.end()
             return
 
         # ── Lyric lines ───────────────────────────────────
         visible_lines = self._get_visible_window()
-        self._lyric_line_rects.clear()
 
         y_offset = lyrics_top
 
@@ -434,8 +477,6 @@ class LyricsOverlay(QWidget):
         )
         if show_buttons:
             self._draw_control_row(painter, y_offset)
-        else:
-            self._control_btn_rects.clear()
 
         painter.end()
 
@@ -456,8 +497,6 @@ class LyricsOverlay(QWidget):
         start_x = (self._cfg.overlay_width - total_width) // 2
         btn_y = top_y + SYNC_BTN_MARGIN
         pressed = self._pressed_btn if time.monotonic() < self._pressed_until else None
-
-        self._control_btn_rects.clear()
 
         for i, btn_id in enumerate(btn_ids):
             x = start_x + i * (size + spacing)
@@ -647,7 +686,7 @@ class LyricsOverlay(QWidget):
         """Show the overlay and fade it in. Called when content arrives."""
         self._target_opacity = AUTO_SHOWN_OPACITY
         self._last_activity_time = time.monotonic()
-        if not self.isVisible():
+        if not self.isVisible() and not self._hidden_by_user:
             self.show()
 
     @Slot(str, str, object, float)
@@ -702,8 +741,8 @@ class LyricsOverlay(QWidget):
         self._current_time = current_time
         self._last_activity_time = time.monotonic()
         self._target_opacity = AUTO_SHOWN_OPACITY
-        if self._has_content() and not self.isVisible():
-            self.show()
+        if self._has_content():
+            self._ensure_visible()
         new_index = self._find_active_line()
         if new_index != self._current_line_index:
             self._current_line_index = new_index
@@ -720,8 +759,8 @@ class LyricsOverlay(QWidget):
         """Keep the overlay awake when an extension message arrives."""
         self._last_activity_time = time.monotonic()
         self._target_opacity = AUTO_SHOWN_OPACITY
-        if self._has_content() and not self.isVisible():
-            self.show()
+        if self._has_content():
+            self._ensure_visible()
 
     # ─── Drag-and-Drop + Hover Buttons ──────────────────────
 
@@ -802,9 +841,7 @@ class LyricsOverlay(QWidget):
         self._feedback_until = now + 2.0  # toast visible for 2s
 
         # Notify the main app to persist the offset in the cache
-        self.sync_offset_changed.emit(
-            self._song_artist, self._song_title, self._sync_offset
-        )
+        self.sync_offset_changed.emit(self._sync_offset)
         logger.info(f"Sync offset set to {self._sync_offset:+.1f}s")
         self.update()
 

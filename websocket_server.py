@@ -23,7 +23,7 @@ import threading
 from typing import Optional, Callable
 
 import websockets
-from websockets.server import WebSocketServerProtocol
+from websockets.asyncio.server import Server, ServerConnection, serve
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ class LyricsWebSocketServer:
         self.port = port
         self.on_timestamp = on_timestamp
         self.on_disconnect = on_disconnect
-        self._server: Optional[websockets.WebSocketServer] = None
+        self._server: Optional[Server] = None
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._connected_clients: set = set()
@@ -139,7 +139,7 @@ class LyricsWebSocketServer:
 
     async def _serve(self) -> None:
         """Start the websocket server and keep it alive."""
-        self._server = await websockets.serve(
+        self._server = await serve(
             self._handle_connection,
             self.host,
             self.port,
@@ -151,7 +151,7 @@ class LyricsWebSocketServer:
         # Run forever (until stop() cancels this)
         await self._server.wait_closed()
 
-    async def _handle_connection(self, ws: WebSocketServerProtocol) -> None:
+    async def _handle_connection(self, ws: ServerConnection) -> None:
         """
         Handle a single WebSocket client connection.
         Receives JSON messages and forwards them via the callback along

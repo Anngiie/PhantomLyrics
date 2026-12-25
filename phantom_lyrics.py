@@ -23,7 +23,7 @@ from websocket_server import LyricsWebSocketServer
 from title_utils import resolve_song
 from lyrics_fetcher import search_lyrics, init_cache, save_sync_offset
 from tray import TrayController
-from config import load_config, Config
+from config import CONFIG_DIR, load_config, Config
 from spotify_client import SpotifyClient, SpotifyPoller
 
 # Sentinel client_id for the Spotify source, so it competes for the single
@@ -39,7 +39,8 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 # Also log to a file for persistent debugging
-_log_file = logging.FileHandler("phantom_lyrics_debug.log", mode="w", encoding="utf-8")
+CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+_log_file = logging.FileHandler(CONFIG_DIR / "phantom_lyrics_debug.log", mode="w", encoding="utf-8")
 _log_file.setLevel(logging.DEBUG)
 _log_file.setFormatter(logging.Formatter("%(asctime)s [%(name)s] %(levelname)s: %(message)s", "%H:%M:%S"))
 logging.getLogger().addHandler(_log_file)
@@ -255,6 +256,9 @@ class PhantomLyricsApp:
             if self._active_player_id == client_id:
                 logger.info("Active tab %d disconnected, releasing lock", client_id)
                 self._active_player_id = None
+                # Forget the song so a page reload fetches its lyrics again
+                # instead of skipping it as unchanged and staying on "Loading...".
+                self._current_artist = self._current_title = ""
                 self._overlay.show_loading()
 
     def _on_transport(self, command: str) -> None:
@@ -411,9 +415,9 @@ class PhantomLyricsApp:
                 result.artist, result.title, fake_tuples, result.sync_offset
             )
 
-    def _on_sync_offset_changed(self, artist: str, title: str, offset: float) -> None:
+    def _on_sync_offset_changed(self, offset: float) -> None:
         """Persist a user-adjusted sync offset to the lyrics cache."""
-        save_sync_offset(artist, title, offset)
+        save_sync_offset(self._current_artist, self._current_title, offset)
 
 
 # ─── Entry Point ─────────────────────────────────────────────────
