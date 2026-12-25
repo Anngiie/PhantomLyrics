@@ -2,7 +2,7 @@
 Phantom Lyrics - Unit Tests
 ============================
 Tests for the pure functions: title cleaning, artist/title splitting,
-LRC parsing, and NetEase title similarity scoring.
+LRC parsing, and matching songs from the lyrics sources.
 
 Run with:
     python -m pytest test_phantom_lyrics.py -v
@@ -14,9 +14,20 @@ Or without pytest:
 import base64
 import hashlib
 import os
+from unittest.mock import patch
 
 from title_utils import clean_youtube_title, split_artist_title, resolve_song, clean_artist
-from lyrics_fetcher import parse_lrc, _title_similarity
+import lyrics_fetcher
+from lyrics_fetcher import (
+    LyricLine,
+    LyricsResult,
+    parse_lrc,
+    _parse_ytmusic_lyrics,
+    _parse_ytmusic_songs,
+    _pick_ytmusic_song,
+    _search_lrclib,
+    _title_similarity,
+)
 from phantom_lyrics import decide_lock
 from spotify_client import (
     make_pkce_pair,
@@ -129,6 +140,84 @@ def test_similarity_partial_match():
 
 def test_similarity_no_match():
     assert _title_similarity("Completely Different", "In the End") == 0.0
+
+def test_similarity_ignores_accents_and_punctuation():
+    assert _title_similarity("Pogledaj dom svoj, anđele", "POGLEDAJ DOM SVOJ ANDJELE") == 1.0
+    assert _title_similarity("Zar ja da ti brišem suze", "Zar ja da ti brisem suze") == 1.0
+
+def test_similarity_partial_match_needs_whole_words():
+    assert _title_similarity("Kajanje", "Ja") == 0.0
+
+
+# ─── lyrics sources ───────────────────────────────────────────
+
+BENZ = {"video_id": "x", "title": "Benz ili Bimmer", "artists": ["Rasta", "Alen Sakić"], "duration": 185}
+
+def test_title_only_search_needs_same_title_and_length():
+    entries = [
+        {"id": 1, "trackName": "Suza", "duration": 240.0, "syncedLyrics": "[00:01.00]Wrong length"},
+        {"id": 2, "trackName": "Suza i smeh", "duration": None, "syncedLyrics": "[00:01.00]No length"},
+        {"id": 3, "trackName": "Kiša", "duration": 200.0, "syncedLyrics": "[00:01.00]Wrong title"},
+        {"id": 4, "trackName": "Suza", "duration": 201.0, "syncedLyrics": "[00:01.00]Right"},
+    ]
+    with patch.object(lyrics_fetcher._session, "get") as get:
+        get.return_value.json.return_value = entries
+        assert _search_lrclib("", "Suza", 200.0).synced_lines[0].text == "Right"
+        assert _search_lrclib("", "Suza", 300.0) is None
+
+def test_fallback_keeps_plain_lyrics_unless_it_has_synced():
+    plain = LyricsResult(plain_lyrics="LRCLib")
+    unsynced = LyricsResult(plain_lyrics="YouTube Music")
+    synced = LyricsResult(synced_lines=[LyricLine(1.0, "YouTube Music")])
+    for fallback, expected in [(None, plain), (unsynced, plain), (synced, synced)]:
+        with (
+            patch.object(lyrics_fetcher, "_cache", {}),
+            patch.object(lyrics_fetcher, "_save_cache_to_disk"),
+            patch.object(lyrics_fetcher, "_search_lrclib", return_value=plain),
+            patch.object(lyrics_fetcher, "_search_ytmusic", return_value=fallback),
+        ):
+            assert lyrics_fetcher.search_lyrics("Bjesovi", "Ime", 293.0) is expected
+
+def test_parse_ytmusic_songs():
+    def column(*texts):
+        return {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": t} for t in texts]}}}
+
+    item = {
+        "playlistItemData": {"videoId": "x"},
+        "flexColumns": [
+            column("Benz ili Bimmer"),
+            column("Rasta", " & ", "Alen Sakić", " • ", "Benz ili Bimmer", " • ", "3:05"),
+            column("74M plays"),
+        ],
+    }
+    response = {"contents": [{"musicShelfRenderer": {"contents": [{"musicResponsiveListItemRenderer": item}]}}]}
+    assert _parse_ytmusic_songs(response) == [BENZ]
+
+def test_pick_ytmusic_song_finds_artist_in_video_title():
+    title = "RASTA FEAT. ALEN SAKIC - BENZ ILI BIMMER"
+    assert _pick_ytmusic_song([BENZ], "Some Channel", title, 192.0) is BENZ
+
+def test_pick_ytmusic_song_accepts_same_length_with_other_artist():
+    assert _pick_ytmusic_song([BENZ], "Some Channel", "Benz ili Bimmer", 184.0) is BENZ
+
+def test_pick_ytmusic_song_rejects_other_songs():
+    assert _pick_ytmusic_song([BENZ], "Some Channel", "Benz ili Bimmer", 240.0) is None
+    assert _pick_ytmusic_song([BENZ], "Rasta", "Kavasaki", 185.0) is None
+
+def test_pick_ytmusic_song_needs_artist_outside_the_title():
+    self_titled = {**BENZ, "title": "Kiša", "artists": ["Kiša"]}
+    assert _pick_ytmusic_song([self_titled], "Some Channel", "Kiša pada", 240.0) is None
+    assert _pick_ytmusic_song([self_titled], "Kiša", "Kiša", 240.0) is self_titled
+
+def test_pick_ytmusic_song_prefers_closest_length():
+    live = {**BENZ, "duration": 300}
+    assert _pick_ytmusic_song([live, BENZ], "Rasta", "Benz ili Bimmer", 186.0) is BENZ
+
+def test_parse_ytmusic_lyrics():
+    timed = {"lyricLine": "Gde si", "cueRange": {"startTimeMilliseconds": "11580"}}
+    assert _parse_ytmusic_lyrics({"a": {"timedLyricsData": [timed]}}) == ([LyricLine(11.58, "Gde si")], "Gde si")
+    assert _parse_ytmusic_lyrics({"timedLyricsData": [{"lyricLine": "Gde si"}]}) == ([], "Gde si")
+    assert _parse_ytmusic_lyrics({"musicMessageModel": {}}) == ([], "")
 
 
 # ─── resolve_song ─────────────────────────────────────────────
@@ -333,6 +422,17 @@ if __name__ == "__main__":
         test_parse_variable_fraction_digits,
         test_similarity_exact_match, test_similarity_partial_match,
         test_similarity_no_match,
+        test_similarity_ignores_accents_and_punctuation,
+        test_similarity_partial_match_needs_whole_words,
+        test_title_only_search_needs_same_title_and_length,
+        test_fallback_keeps_plain_lyrics_unless_it_has_synced,
+        test_parse_ytmusic_songs,
+        test_pick_ytmusic_song_finds_artist_in_video_title,
+        test_pick_ytmusic_song_accepts_same_length_with_other_artist,
+        test_pick_ytmusic_song_rejects_other_songs,
+        test_pick_ytmusic_song_needs_artist_outside_the_title,
+        test_pick_ytmusic_song_prefers_closest_length,
+        test_parse_ytmusic_lyrics,
         test_resolve_uses_metadata_when_present, test_resolve_strips_topic_suffix,
         test_resolve_strips_tags_from_metadata_title,
         test_resolve_falls_back_to_title_parsing,

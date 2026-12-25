@@ -4,6 +4,8 @@ Phantom Lyrics - Lyrics Fetcher
 Handles querying the LRCLib API to fetch synchronized lyrics (LRC format),
 parsing the LRC timestamps, and storing the result for the UI to display.
 
+Songs LRCLib doesn't have synced are looked up on YouTube Music.
+
 LRCLib API: https://lrclib.net
   - Search: GET https://lrclib.net/api/search?q=artist+title
   - Get by ID: GET https://lrclib.net/api/get/{id}
@@ -20,9 +22,10 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 import requests
 
@@ -132,18 +135,19 @@ _session.headers.update(
     }
 )
 
-# ─── NetEase Cloud Music API (fallback source) ─────────────────
-# NetEase has a large LRC database, especially strong for Asian music and
-# niche tracks where LRCLib has gaps. This is an unofficial, key-free API.
+# ─── YouTube Music (fallback source) ───────────────────────────
+# Unofficial: these are the requests music.youtube.com and its Android app make.
+# They need no account or API key. Only the Android client gets synced lyrics.
 
-_netease_session = requests.Session()
-_netease_session.headers.update(
-    {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-        "Referer": "https://music.163.com",
-        "Accept": "application/json",
-    }
-)
+_YTMUSIC_WEB = {"clientName": "WEB_REMIX", "clientVersion": "1.20261201.01.00"}
+_YTMUSIC_ANDROID = {"clientName": "ANDROID_MUSIC", "clientVersion": "7.21.50"}
+_YTMUSIC_SONGS_FILTER = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
+
+_ytmusic_session = requests.Session()
+_ytmusic_session.headers.update({"User-Agent": "Mozilla/5.0"})
+
+# How far apart, in seconds, two lengths of the same recording can be.
+_DURATION_TOLERANCE = 2.0
 
 # Simple in-memory cache to avoid re-fetching the same song
 _cache: dict[str, LyricsResult] = {}
@@ -228,19 +232,22 @@ def _cache_key(artist: str, title: str) -> str:
     return f"{artist.lower().strip()}|{title.lower().strip()}"
 
 
-def search_lyrics(artist: str, title: str) -> Optional[LyricsResult]:
+def search_lyrics(artist: str, title: str, duration: float = 0.0) -> Optional[LyricsResult]:
     """
     Search for synchronized lyrics matching the given artist and title.
 
     Strategy (fallback chain):
       1. Check in-memory/disk cache.
       2. Search LRCLib (primary source).
-      3. If LRCLib has nothing, try NetEase Cloud Music (fallback source).
-      4. Cache and return the first hit.
+      3. If LRCLib has nothing, search it by title and length only, in case
+         the artist is wrong (e.g. the name of the channel that uploaded it).
+      4. If there are still no synced lyrics, try YouTube Music (fallback source).
+      5. Cache and return the result.
 
     Args:
         artist: Artist name (e.g., "Linkin Park").
         title: Song title (e.g., "In the End").
+        duration: Length in seconds, or 0 if unknown.
 
     Returns:
         LyricsResult if found, None otherwise.
@@ -255,16 +262,21 @@ def search_lyrics(artist: str, title: str) -> Optional[LyricsResult]:
     # 2. Try LRCLib first
     result = _search_lrclib(artist, title)
 
-    # 3. Fallback to NetEase if LRCLib returned nothing
-    if result is None:
-        logger.info(f"Trying NetEase fallback for: {artist} - {title}")
-        result = _search_netease(artist, title)
+    # 3. Retry without the artist
+    if result is None and artist and duration:
+        result = _search_lrclib("", title, duration)
+
+    # 4. Fallback to YouTube Music, keeping LRCLib's plain lyrics if it has none synced
+    if result is None or not result.has_synced_lyrics:
+        fallback = _search_ytmusic(artist, title, duration)
+        if fallback and (result is None or fallback.has_synced_lyrics):
+            result = fallback
 
     if result is None:
         logger.info(f"No results found for: {artist} - {title}")
         return None
 
-    # 4. Cache (in-memory + disk)
+    # 5. Cache (in-memory + disk)
     if len(_cache) >= _MAX_CACHE_SIZE:
         # Evict oldest entry (simple FIFO)
         oldest = next(iter(_cache))
@@ -283,10 +295,14 @@ def search_lyrics(artist: str, title: str) -> Optional[LyricsResult]:
     return result
 
 
-def _search_lrclib(artist: str, title: str) -> Optional[LyricsResult]:
-    """Search LRCLib for lyrics (primary source)."""
+def _search_lrclib(artist: str, title: str, duration: float = 0.0) -> Optional[LyricsResult]:
+    """
+    Search LRCLib for lyrics (primary source).
+
+    With a duration, only entries with the same title and length count.
+    """
     logger.info(f"Searching LRCLib for: {artist} - {title}")
-    query = f"{artist} {title}"
+    query = f"{artist} {title}".strip()
 
     try:
         resp = _session.get(
@@ -299,6 +315,13 @@ def _search_lrclib(artist: str, title: str) -> Optional[LyricsResult]:
     except (requests.RequestException, ValueError) as e:
         logger.error(f"LRCLib search failed: {e}")
         return None
+
+    if duration:
+        results = [
+            r for r in results
+            if _title_similarity(r["trackName"], title) >= 0.8
+            and abs((r["duration"] or 0) - duration) <= _DURATION_TOLERANCE
+        ]
 
     if not results:
         return None
@@ -333,83 +356,135 @@ def _search_lrclib(artist: str, title: str) -> Optional[LyricsResult]:
     return result
 
 
-def _search_netease(artist: str, title: str) -> Optional[LyricsResult]:
-    """
-    Search NetEase Cloud Music for synced lyrics (fallback source).
-
-    Uses the unofficial API at music.163.com — no API key required.
-    Particularly strong for Asian music and tracks LRCLib doesn't have.
-    """
-    query = f"{artist} {title}".strip()
-
+def _search_ytmusic(artist: str, title: str, duration: float) -> Optional[LyricsResult]:
+    """Search YouTube Music for lyrics (fallback source)."""
+    logger.info(f"Searching YouTube Music for: {artist} - {title}")
     try:
-        resp = _netease_session.get(
-            "https://music.163.com/api/search/pc",
-            params={"s": query, "type": 1, "offset": 0, "limit": 10},
-            timeout=10,
+        found = _ytmusic_request(
+            "search", _YTMUSIC_WEB, query=f"{artist} {title}", params=_YTMUSIC_SONGS_FILTER
         )
-        resp.raise_for_status()
-        data = resp.json()
-    except (requests.RequestException, ValueError) as e:
-        logger.error(f"NetEase search failed: {e}")
-        return None
+        song = _pick_ytmusic_song(_parse_ytmusic_songs(found), artist, title, duration)
+        if song is None:
+            return None
 
-    songs = data.get("result", {}).get("songs", [])
-    if not songs:
-        return None
-
-    # Pick the best match by name similarity
-    song = max(songs, key=lambda s: _title_similarity(s.get("name", ""), title))
-
-    song_id = song.get("id")
-    if not song_id:
-        return None
-
-    # Fetch the lyrics for this song
-    try:
-        lyric_resp = _netease_session.get(
-            "https://music.163.com/api/song/lyric",
-            params={"id": song_id, "lv": 1, "kv": 1, "tv": -1},
-            timeout=10,
+        watch_page = _ytmusic_request("next", _YTMUSIC_WEB, videoId=song["video_id"])
+        lyrics_id = next(
+            (i for i in _find_all(watch_page, "browseId") if i.startswith("MPLY")), None
         )
-        lyric_resp.raise_for_status()
-        lyric_data = lyric_resp.json()
-    except (requests.RequestException, ValueError) as e:
-        logger.error(f"NetEase lyric fetch failed (ID={song_id}): {e}")
+        if lyrics_id is None:
+            return None
+
+        lyrics_page = _ytmusic_request("browse", _YTMUSIC_ANDROID, browseId=lyrics_id)
+        synced, plain = _parse_ytmusic_lyrics(lyrics_page)
+    except (requests.RequestException, LookupError, ValueError) as e:
+        logger.error(f"YouTube Music search failed: {e!r}")
         return None
 
-    lrc_text = lyric_data.get("lrc", {}).get("lyric", "")
-    if not lrc_text:
+    if not plain:
         return None
-
-    artist_names = ", ".join(a.get("name", "") for a in song.get("artists", []))
-
-    logger.info(f"NetEase hit: {song.get('name', title)} - {artist_names}")
 
     return LyricsResult(
-        title=song.get("name", title),
-        artist=artist_names or artist,
-        synced_lines=parse_lrc(lrc_text),
-        plain_lyrics="",
-        source_url=f"https://music.163.com/song?id={song_id}",
+        title=song["title"],
+        artist=", ".join(song["artists"]),
+        synced_lines=synced,
+        plain_lyrics=plain,
+        source_url=f"https://music.youtube.com/watch?v={song['video_id']}",
         fetched_at=time.time(),
     )
 
 
+def _ytmusic_request(endpoint: str, client: dict, **body) -> dict:
+    resp = _ytmusic_session.post(
+        f"https://music.youtube.com/youtubei/v1/{endpoint}",
+        json={"context": {"client": client}, **body},
+        timeout=10,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _find_all(node, key: str) -> Iterator:
+    """Yield every value stored under `key`, however deeply it is nested."""
+    if isinstance(node, dict):
+        if key in node:
+            yield node[key]
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from _find_all(child, key)
+
+
+def _parse_ytmusic_songs(response: dict) -> list[dict]:
+    """Extract the songs from a YouTube Music search response."""
+    songs = []
+    for item in _find_all(response, "musicResponsiveListItemRenderer"):
+        columns = [[run["text"] for run in runs] for runs in _find_all(item["flexColumns"], "runs")]
+        # details: ["Rasta", " & ", "Alen Sakić", " • ", "Album", " • ", "3:05"]
+        (title, *_), details = columns[:2]
+        seconds = 0
+        for part in details[-1].split(":"):
+            seconds = seconds * 60 + int(part)
+        songs.append({
+            "video_id": item["playlistItemData"]["videoId"],
+            "title": title,
+            "artists": details[:details.index(" • ")][::2],
+            "duration": seconds,
+        })
+    return songs
+
+
+def _pick_ytmusic_song(
+    songs: list[dict], artist: str, title: str, duration: float
+) -> Optional[dict]:
+    """Pick the song with this title and either the same artist or the same length."""
+    # Music videos often have the artist in the title and the channel as artist.
+    playing = f" {_normalize(f'{artist} {title}')} "
+
+    def is_match(song: dict) -> bool:
+        without_title = playing.replace(f" {_normalize(song['title'])} ", " ", 1)
+        return _title_similarity(song["title"], title) >= 0.8 and (
+            any(f" {_normalize(name)} " in without_title for name in song["artists"])
+            or abs(song["duration"] - duration) <= _DURATION_TOLERANCE
+        )
+
+    return min(
+        filter(is_match, songs),
+        key=lambda s: (-_title_similarity(s["title"], title), abs(s["duration"] - duration)),
+        default=None,
+    )
+
+
+def _parse_ytmusic_lyrics(response: dict) -> tuple[list[LyricLine], str]:
+    """Extract (synced lines, plain lyrics). Unsynced lyrics have no cueRange."""
+    lines = next(_find_all(response, "timedLyricsData"), [])
+    synced = [
+        LyricLine(int(line["cueRange"]["startTimeMilliseconds"]) / 1000, line["lyricLine"])
+        for line in lines
+        if "cueRange" in line
+    ]
+    return synced, "\n".join(line["lyricLine"] for line in lines)
+
+
+def _normalize(text: str) -> str:
+    """Lowercase and drop accents and punctuation, so "Kukavičluk!" matches "kukavicluk"."""
+    text = unicodedata.normalize("NFKD", text.lower().replace("đ", "dj"))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return " ".join(re.findall(r"\w+", text))
+
+
 def _title_similarity(a: str, b: str) -> float:
-    """Rough title similarity score (0-1) for picking the best NetEase match."""
-    a_lower = a.lower().strip()
-    b_lower = b.lower().strip()
-    if a_lower == b_lower:
+    """Rough title similarity score (0-1)."""
+    a, b = _normalize(a), _normalize(b)
+    if not a or not b:
+        return 0.0
+    if a == b:
         return 1.0
-    if b_lower in a_lower or a_lower in b_lower:
+    if f" {b} " in f" {a} " or f" {a} " in f" {b} ":
         return 0.8
     # Shared word count as a simple heuristic
-    a_words = set(a_lower.split())
-    b_words = set(b_lower.split())
-    shared = len(a_words & b_words)
-    total = max(len(a_words), len(b_words)) or 1
-    return shared / total
+    a_words = set(a.split())
+    b_words = set(b.split())
+    return len(a_words & b_words) / max(len(a_words), len(b_words))
 
 
 def _pick_best_result(results: list[dict], title: str, artist: str) -> dict:
