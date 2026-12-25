@@ -114,7 +114,7 @@ class LyricsOverlay(QWidget):
     timestamp_received = Signal(float)                 # current playback time (s)
     playback_state_received = Signal(bool)             # True when video is playing
     activity_pinged = Signal()
-    sync_offset_changed = Signal(str, str, float)      # (artist, title, new_offset)
+    sync_offset_changed = Signal(float)                # new offset (seconds)
     gaming_toggle_requested = Signal()                 # global hotkey to Qt thread
     transport_requested = Signal(str)                  # "prev" / "playpause" / "next"
     seek_requested = Signal(float)                     # seek to timestamp (seconds)
@@ -142,6 +142,7 @@ class LyricsOverlay(QWidget):
         self._pressed_until: float = 0.0                  # Monotonic time the press flash ends
         self._feedback_text: str = ""                     # Temporary toast text (e.g. "Sync: +1.0s")
         self._feedback_until: float = 0.0                 # Monotonic time when the toast expires
+        self._hidden_by_user: bool = False                # Hidden from the tray; stay hidden
         self._gaming_mode: bool = False                   # Click-through lock for gaming
         self._hotkey_listener = None                      # pynput global hotkey listener
 
@@ -190,6 +191,7 @@ class LyricsOverlay(QWidget):
 
     def set_visible(self, visible: bool) -> None:
         """Show or hide the overlay (for the tray icon toggle)."""
+        self._hidden_by_user = not visible
         if visible:
             self.show()
         else:
@@ -380,6 +382,11 @@ class LyricsOverlay(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
+        # Only what this paint draws is clickable, so a leftover lyric line
+        # can't turn a drag on "No lyrics found" into a seek.
+        self._lyric_line_rects.clear()
+        self._control_btn_rects.clear()
+
         # Near-invisible fill across the whole window so every pixel is
         # grabbable for drag-and-drop (layered windows hit-test by pixel alpha;
         # fully transparent areas would otherwise ignore mouse clicks).
@@ -434,13 +441,11 @@ class LyricsOverlay(QWidget):
             return
 
         if not self._lyric_lines:
-            self._lyric_line_rects.clear()
             painter.end()
             return
 
         # ── Lyric lines ───────────────────────────────────
         visible_lines = self._get_visible_window()
-        self._lyric_line_rects.clear()
 
         y_offset = lyrics_top
 
@@ -472,8 +477,6 @@ class LyricsOverlay(QWidget):
         )
         if show_buttons:
             self._draw_control_row(painter, y_offset)
-        else:
-            self._control_btn_rects.clear()
 
         painter.end()
 
@@ -494,8 +497,6 @@ class LyricsOverlay(QWidget):
         start_x = (self._cfg.overlay_width - total_width) // 2
         btn_y = top_y + SYNC_BTN_MARGIN
         pressed = self._pressed_btn if time.monotonic() < self._pressed_until else None
-
-        self._control_btn_rects.clear()
 
         for i, btn_id in enumerate(btn_ids):
             x = start_x + i * (size + spacing)
@@ -685,7 +686,7 @@ class LyricsOverlay(QWidget):
         """Show the overlay and fade it in. Called when content arrives."""
         self._target_opacity = AUTO_SHOWN_OPACITY
         self._last_activity_time = time.monotonic()
-        if not self.isVisible():
+        if not self.isVisible() and not self._hidden_by_user:
             self.show()
 
     @Slot(str, str, object, float)
@@ -740,8 +741,8 @@ class LyricsOverlay(QWidget):
         self._current_time = current_time
         self._last_activity_time = time.monotonic()
         self._target_opacity = AUTO_SHOWN_OPACITY
-        if self._has_content() and not self.isVisible():
-            self.show()
+        if self._has_content():
+            self._ensure_visible()
         new_index = self._find_active_line()
         if new_index != self._current_line_index:
             self._current_line_index = new_index
@@ -758,8 +759,8 @@ class LyricsOverlay(QWidget):
         """Keep the overlay awake when an extension message arrives."""
         self._last_activity_time = time.monotonic()
         self._target_opacity = AUTO_SHOWN_OPACITY
-        if self._has_content() and not self.isVisible():
-            self.show()
+        if self._has_content():
+            self._ensure_visible()
 
     # ─── Drag-and-Drop + Hover Buttons ──────────────────────
 
@@ -840,9 +841,7 @@ class LyricsOverlay(QWidget):
         self._feedback_until = now + 2.0  # toast visible for 2s
 
         # Notify the main app to persist the offset in the cache
-        self.sync_offset_changed.emit(
-            self._song_artist, self._song_title, self._sync_offset
-        )
+        self.sync_offset_changed.emit(self._sync_offset)
         logger.info(f"Sync offset set to {self._sync_offset:+.1f}s")
         self.update()
 
