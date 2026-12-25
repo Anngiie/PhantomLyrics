@@ -43,7 +43,7 @@ jobs:
           & $defender -SignatureUpdate
           & $defender -Scan -ScanType 3 -File "$pwd\dist\PhantomLyrics" -DisableRemediation
 
-      - run: Compress-Archive dist/PhantomLyrics PhantomLyrics-windows.zip
+      - run: Compress-Archive dist/PhantomLyrics, chrome_extension, firefox_extension PhantomLyrics-windows.zip
       - uses: actions/upload-artifact@v7
         with:
           path: PhantomLyrics-windows.zip
