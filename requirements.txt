@@ -9,7 +9,7 @@ PySide6>=6.5.0
 pywin32>=306; sys_platform == "win32"
 
 # WebSocket server (asynchronous)
-websockets>=12.0
+websockets>=13.0
 
 # HTTP requests for LRCLib API
 requests>=2.31.0
