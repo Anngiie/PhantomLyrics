@@ -102,7 +102,9 @@ python phantom_lyrics.py
 2. The overlay should appear — lyrics load automatically, even if the YouTube tab isn't focused.
 3. Lyrics highlight in sync with the music.
 
-### 5. Build a Standalone .exe (optional)
+### 5. Get a Standalone .exe (optional)
+
+Download `PhantomLyrics-windows.zip` from the [latest release](https://github.com/Anngiie/PhantomLyrics/releases/latest), extract it, and run `PhantomLyrics.exe`. Or build it yourself:
 
 ```powershell
 pip install -r requirements-dev.txt
@@ -110,6 +112,8 @@ pyinstaller phantom_lyrics.spec --noconfirm
 ```
 
 The executable is created in `dist/PhantomLyrics/PhantomLyrics.exe`. Run it directly — no Python install needed. The Firefox extension still needs to be loaded separately.
+
+To publish a release, [draft one on GitHub](https://github.com/Anngiie/PhantomLyrics/releases/new) with a new tag like `v1.2.0` and publish it. GitHub Actions builds the `.exe` and attaches the zip a few minutes later.
 
 ### 6. Run Tests (optional)
 

@@ -1,0 +1,65 @@
+name: Windows build
+
+on:
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-dev.txt
+      - run: python test_phantom_lyrics.py
+
+      - name: Use the release tag as the version
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: echo "PHANTOM_LYRICS_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - run: pyinstaller phantom_lyrics.spec --noconfirm
+
+      - name: Check that the exe starts
+        run: |
+          $app = Start-Process dist/PhantomLyrics/PhantomLyrics.exe -PassThru
+          Start-Sleep 15
+          $log = Get-Content ~/.phantom_lyrics/phantom_lyrics_debug.log
+          $log
+          if ($app.HasExited -or -not ($log -match "server listening")) { exit 1 }
+          Stop-Process $app
+
+      - name: Scan with Microsoft Defender
+        run: |
+          $defender = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          & $defender -SignatureUpdate
+          & $defender -Scan -ScanType 3 -File "$pwd\dist\PhantomLyrics" -DisableRemediation
+
+      - run: Compress-Archive dist/PhantomLyrics PhantomLyrics-windows.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          path: PhantomLyrics-windows.zip
+          archive: false
+
+  publish:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: PhantomLyrics-windows.zip
+      - run: gh release upload "$TAG" PhantomLyrics-windows.zip --repo "$GITHUB_REPOSITORY" --clobber
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
